@@ -1,0 +1,599 @@
+{
+  "name": "Content Sys — Slack File Watcher",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-drive-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "6d5fcf83-ab05-5bf9-8e38-cb2a526fff4d",
+      "name": "Webhook — Slack Events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        0
+      ],
+      "webhookId": "4c468f42-fa14-5754-8d35-acc7e00bbbdf"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ab88d15c-4dd5-5218-814e-3161c9448e56",
+              "name": "cfg_slack_signing_secret",
+              "value": "REPLACE_SLACK_SIGNING_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "d7c399e6-9231-51c5-a469-3503e280a348",
+              "name": "cfg_watch_channels",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5bc6979d-0de0-5943-9e74-6fb1a9f2f4fc",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -40,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack signs `v0:{timestamp}:{raw body}`. The HMAC itself is done by the Crypto\n// node rather than here, so this works regardless of which built-ins the Code\n// node sandbox exposes on a given n8n build.\n//\n// Read the webhook node by name, not $input: the Config node sits between us and\n// it, and only the webhook carries the raw bytes Slack actually signed.\nconst item    = $('Webhook — Slack Events').first();\nconst headers = item.json.headers || {};\nconst ts      = String(headers['x-slack-request-timestamp'] || '');\nconst sig     = String(headers['x-slack-signature'] || '');\n\n// The webhook must have Options -> Raw Body enabled. Fall back to reconstructing\n// the form encoding if it is not, and say so loudly rather than silently\n// verifying a body that is not the one Slack signed.\nlet raw = '', rawSource = '';\nconst bin = item.binary && item.binary.data;\nif (bin && bin.data) {\n  raw = Buffer.from(bin.data, 'base64').toString('utf8');\n  rawSource = 'binary';\n} else if (typeof item.json.body === 'string') {\n  raw = item.json.body;\n  rawSource = 'string';\n} else if (item.json.body && typeof item.json.body.payload === 'string') {\n  raw = 'payload=' + encodeURIComponent(item.json.body.payload);\n  rawSource = 'reconstructed';\n} else if (item.json.body && typeof item.json.body === 'object') {\n  raw = JSON.stringify(item.json.body);\n  rawSource = 're-serialized-json';\n}\n\nconst now  = Math.floor(Date.now() / 1000);\nconst skew = Math.abs(now - Number(ts));\n\n// An unset secret otherwise surfaces as a baffling \"signature mismatch\".\nconst secret = String(($('Config').first().json || {}).cfg_slack_signing_secret || '');\n\nlet reason = '';\nif (!secret || secret.startsWith('REPLACE_'))\n                                 reason = 'Config: cfg_slack_signing_secret is not set';\nelse if (!ts || !sig)            reason = 'missing Slack signature headers';\nelse if (!raw)                   reason = 'empty request body';\nelse if (!Number.isFinite(skew)) reason = 'unparseable timestamp';\nelse if (skew > 300)             reason = 'timestamp outside the 5 minute replay window';\n\nreturn [{ json: {\n  sig_base:        'v0:' + ts + ':' + raw,\n  slack_signature: sig,\n  raw_body:        raw,\n  raw_source:      rawSource,\n  precheck_reason: reason,\n} }];"
+      },
+      "id": "101ab74d-3b29-53d7-aab5-9764b9a7e71e",
+      "name": "Build Signature Base",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.sig_base }}",
+        "dataPropertyName": "computed_hmac",
+        "secret": "={{ $('Config').first().json.cfg_slack_signing_secret }}",
+        "encoding": "hex"
+      },
+      "id": "bb1352c4-8ab7-5b21-9b60-0bcaa7f910d6",
+      "name": "HMAC SHA256",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Constant-time compare so a wrong signature leaks nothing through timing.\nconst j = $json;\nif (j.precheck_reason) {\n  return [{ json: { valid: false, reason: j.precheck_reason, raw_body: j.raw_body } }];\n}\n\nconst mine   = 'v0=' + String(j.computed_hmac || '');\nconst theirs = String(j.slack_signature || '');\n\nlet diff = mine.length ^ theirs.length;\nfor (let i = 0; i < Math.max(mine.length, theirs.length); i++) {\n  diff |= (mine.charCodeAt(i) || 0) ^ (theirs.charCodeAt(i) || 0);\n}\n\nreturn [{ json: {\n  valid: diff === 0,\n  reason: diff === 0 ? '' : 'signature mismatch (raw body source: ' + j.raw_source + ')',\n  raw_body: j.raw_body,\n} }];"
+      },
+      "id": "9febc70a-4302-5cc7-81c1-d95afb00c634",
+      "name": "Compare Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b06225d8-4119-5bcb-a8a6-140d1348ba81",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f0ed9c74-ada1-551e-8449-23b8fe7ae683",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ 'rejected: ' + $json.reason }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "d3c58f4c-f160-5884-b193-7383a6a3fb42",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Events API posts JSON. Raw Body is on for signing, so parse it back here\n// rather than trusting a body n8n may have re-encoded.\nlet body = {};\ntry { body = JSON.parse($input.first().json.raw_body || '{}'); } catch (_) {}\n\nreturn [{ json: {\n  body,\n  is_challenge: body.type === 'url_verification',\n  challenge:    String(body.challenge || ''),\n} }];"
+      },
+      "id": "d41b7c0f-2dc5-51dd-a165-baaca06e8f3d",
+      "name": "Parse Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "147d3568-669e-5037-8f5a-c5edda268f62",
+              "leftValue": "={{ $json.is_challenge }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0a248460-ac19-503d-be3c-97257b6768a0",
+      "name": "Is URL Verification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.challenge }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "454e4ede-d491-5579-8dd3-16ba251642f4",
+      "name": "Respond Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "60cde841-ff6b-542b-b4ab-a9d45b9c5748",
+      "name": "Ack 200 Immediately",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Everything that is not a human sharing a real file in a watched channel dies\n// here. This runs after the 200, so a drop costs Slack nothing.\nconst b = $('Parse Event').first().json.body || {};\nconst e = b.event || {};\nconst headers = $('Webhook — Slack Events').first().json.headers || {};\n\n// Slack retries anything it thinks was slow. The ack above is immediate, but a\n// network blip still produces a retry — and a retry here would post a second card.\nif (headers['x-slack-retry-num']) return [];\n\nif (e.type !== 'message') return [];\nif (e.bot_id || e.subtype === 'message_changed' || e.subtype === 'message_deleted') return [];\n\nconst files = Array.isArray(e.files) ? e.files : [];\nif (!files.length) return [];\n\n// Channel allowlist. Empty means \"every channel the bot is in\" — fine to start\n// with, worth narrowing once you know which channels actually carry assets.\nconst allow = String($('Config').first().json.cfg_watch_channels || '')\n  .split(',').map(s => s.trim()).filter(Boolean);\nif (allow.length && !allow.includes(e.channel)) return [];\n\n// Externally-hosted files are links in Slack, not bytes — nothing to upload.\nconst usable = files.filter(f => f.id && !f.is_external && f.mode !== 'external');\nif (!usable.length) return [];\n\nreturn [{ json: {\n  channel:    e.channel,\n  message_ts: e.ts,\n  thread_ts:  e.thread_ts || e.ts,\n  user:       e.user || '',\n  files: usable.map(f => ({\n    id:   f.id,\n    name: f.name || f.title || f.id,\n    size: Number(f.size || 0),\n    mime: f.mimetype || '',\n  })),\n  skipped_external: files.length - usable.length,\n} }];"
+      },
+      "id": "96500b66-633a-5b25-95ca-fa21859d345f",
+      "name": "Guard + Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1720,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\n\nfunction human(bytes) {\n  if (!bytes) return '';\n  const u = ['B', 'KB', 'MB', 'GB'];\n  let i = 0, n = bytes;\n  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }\n  return ' · ' + (n < 10 && i > 0 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];\n}\n\n// A Slack button `value` is capped at 2000 characters. Ids are ~11 chars, so\n// this is generous — but cap it explicitly rather than letting Slack reject the\n// whole card when someone drops 200 files at once.\nconst MAX = 40;\nconst carried = j.files.slice(0, MAX);\nconst overflow = j.files.length - carried.length;\n\nconst lines = carried.map(f => '•  `' + f.name + '`' + human(f.size));\nif (overflow > 0) lines.push('_…and ' + overflow + ' more, which this button will not carry._');\nif (j.skipped_external) {\n  lines.push('_' + j.skipped_external + ' externally-hosted file(s) skipped — Slack only stores the link._');\n}\n\nconst n = carried.length;\nconst heading = '*' + n + ' file' + (n === 1 ? '' : 's') + '* shared by <@' + j.user + '>';\n\nconst value = JSON.stringify({ c: j.channel, t: j.message_ts, f: carried.map(f => f.id) });\n\nconst blocks = [\n  { type: 'section', text: { type: 'mrkdwn', text: heading + '\\n' + lines.join('\\n') } },\n  { type: 'actions', block_id: 'content_upload', elements: [\n    { type: 'button', action_id: 'content_upload_to_drive', style: 'primary',\n      text: { type: 'plain_text', text: 'Upload to Drive', emoji: true },\n      value },\n  ] },\n];\n\nreturn [{ json: {\n  body: {\n    channel:   j.channel,\n    thread_ts: j.thread_ts,\n    text:      heading.replace(/[*_`]/g, ''),   // notification fallback\n    blocks,\n    unfurl_links: false,\n    unfurl_media: false,\n  },\n} }];"
+      },
+      "id": "768dd312-e39b-5e9f-a301-0ef48820c98b",
+      "name": "Build Upload Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "96db3559-dace-5bb6-a6db-07e4bc7e87c1",
+      "name": "Slack — Post Upload Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        -20
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack refuses a write with HTTP 200 and `ok: false`, so the HTTP node sees a\n// success and continueRegularOutput passes it straight through. Without this,\n// a bot that is not in the channel looks exactly like a workflow that worked.\nconst r = $input.first().json || {};\n\nif (r.ok === false || r.error) {\n  const e = String(r.error || (r.error && r.error.message) || 'unknown');\n  const hint =\n    e === 'not_in_channel'    ? ' — invite the bot to the channel: /invite @Cassius' :\n    e === 'channel_not_found' ? ' — check the channel id in Config' :\n    e === 'missing_scope'     ? ' — the bot token is missing a scope (needs chat:write)' :\n    e === 'is_archived'       ? ' — the channel is archived' :\n    e === 'message_not_found' ? ' — the card was deleted before the upload finished' : '';\n  throw new Error('Slack refused the card: ' + e + hint);\n}\n\nreturn [{ json: { posted: true, channel: r.channel || '', ts: r.ts || '' } }];"
+      },
+      "id": "919fe210-7bc0-5685-8e32-aec6cfe2f5f8",
+      "name": "Card Posted?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2476,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "width": 460,
+        "height": 260,
+        "content": "## ⚙️ Start here — `Config`\n\nEvery value you have to supply lives in that one node. Nothing else in either workflow needs editing.\n\nAnything still reading `REPLACE_…` is unset, and the workflow says so in plain words rather than failing strangely — an unset signing secret reports itself instead of surfacing as *signature mismatch*.\n\nThe `Config — Alerts` node down on the error branch is separate on purpose: that branch runs as its own execution when something throws, so it cannot read this one."
+      },
+      "id": "3272cca0-575b-5111-a03e-7a9ee4f12b1f",
+      "name": "Note — Config",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "width": 880,
+        "height": 260,
+        "content": "## 1 · Verify before anything else\n\nThis endpoint is public. Slack signs every request; an unsigned or replayed one must never reach Drive.\n\nThe HMAC is done by the **Crypto** node rather than in a Code node so it does not depend on which built-ins the Code sandbox exposes.\n\n⚠️ The webhook needs **Options → Raw Body** on. Slack signs the exact bytes it sent — a re-encoded body will not match. `Compare Signature` reports which source it used on a mismatch, so a misconfigured Raw Body is obvious instead of silent."
+      },
+      "id": "2b083944-ecb1-53b3-9a9c-13233799a8d4",
+      "name": "Note — Verify",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "width": 460,
+        "height": 220,
+        "content": "## 2 · Ack inside 3 seconds\n\nSlack retries anything slower and eventually disables the event subscription.\n\nThe 200 goes out **before** any filtering, so a channel we do not care about costs one webhook and nothing else."
+      },
+      "id": "3baf39f4-5ffa-556c-9613-c77b4dcd5597",
+      "name": "Note — Ack",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        -480
+      ]
+    },
+    {
+      "parameters": {
+        "width": 460,
+        "height": 220,
+        "content": "## 3 · This workflow never uploads\n\nIt only offers the button. Nothing reaches Drive until a human clicks it, and the click is handled by **02 — Slack → Drive Upload**.\n\nThe button carries the file ids in its `value`, so the click needs no lookup of what was shared."
+      },
+      "id": "ae37d532-eef9-550c-9b82-725a05d2ffc0",
+      "name": "Note — Card",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1920,
+        -480
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "acc272e4-d787-5905-b4a6-500f07cdb761",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6e9acb3a-f59c-51ad-a806-4a6a11b15d6c",
+              "name": "cfg_alert_channel",
+              "value": "REPLACE_ALERT_CHANNEL_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4420f643-3cee-546e-9c96-98b4a46f7818",
+      "name": "Config — Alerts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -40,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.cfg_alert_channel }}",
+          "mode": "id"
+        },
+        "text": "=:rotating_light: *Slack file watcher failed*\nnode: {{ $json.execution?.lastNodeExecuted }}\nerror: {{ $json.execution?.error?.message }}\nexecution: {{ $json.execution?.url }}",
+        "otherOptions": {}
+      },
+      "id": "e8f495be-b88d-5d2a-bb5b-6fe0e0a374b5",
+      "name": "Slack — Handler Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        180,
+        420
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Webhook — Slack Events": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Signature Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Signature Base": {
+      "main": [
+        [
+          {
+            "node": "HMAC SHA256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HMAC SHA256": {
+      "main": [
+        [
+          {
+            "node": "Compare Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config — Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config — Alerts": {
+      "main": [
+        [
+          {
+            "node": "Slack — Handler Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Parse Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Event": {
+      "main": [
+        [
+          {
+            "node": "Is URL Verification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is URL Verification?": {
+      "main": [
+        [
+          {
+            "node": "Respond Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ack 200 Immediately",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack 200 Immediately": {
+      "main": [
+        [
+          {
+            "node": "Guard + Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard + Normalize": {
+      "main": [
+        [
+          {
+            "node": "Build Upload Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Upload Card": {
+      "main": [
+        [
+          {
+            "node": "Slack — Post Upload Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Post Upload Card": {
+      "main": [
+        [
+          {
+            "node": "Card Posted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": []
+}

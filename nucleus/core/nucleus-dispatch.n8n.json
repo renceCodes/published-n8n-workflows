@@ -1,0 +1,449 @@
+{
+  "name": "Nucleus — Scrape Dispatcher (one run per client)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "ea5a92fc-1c73-5e35-82d5-145527ca1779",
+      "name": "Schedule — Daily Sweep",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -600,
+        300
+      ],
+      "notes": "Once a day. The scraper no longer needs a schedule of its own — one fire here dispatches every active client in turn, so adding a client is adding a Notion row rather than another cron entry.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "23c49a39-7081-5c16-9205-a00c9e2fa90e",
+              "name": "cfg_notion_db_id",
+              "value": "8c1c4618-7b5f-4b0e-bb3c-1c20c2e51871",
+              "type": "string"
+            },
+            {
+              "id": "0beb0db1-5238-5253-86ae-504214971918",
+              "name": "cfg_slug_prop",
+              "value": "Client slug",
+              "type": "string"
+            },
+            {
+              "id": "49602966-9c98-5e15-9bbf-9e8d3b20166f",
+              "name": "cfg_status_prop",
+              "value": "Status",
+              "type": "string"
+            },
+            {
+              "id": "ac0a8d86-1f1a-5469-a12e-f62d0a4113dc",
+              "name": "cfg_skip_statuses",
+              "value": "Inactive, Paused",
+              "type": "string"
+            },
+            {
+              "id": "0d8acc90-b8d4-5cff-a24c-cdb9d95c9386",
+              "name": "cfg_website_prop",
+              "value": "Client Website",
+              "type": "string"
+            },
+            {
+              "id": "ea34138f-26a5-580b-b08a-421256c0f58a",
+              "name": "cfg_competitors_prop",
+              "value": "Competitors",
+              "type": "string"
+            },
+            {
+              "id": "e9c12eb8-43eb-55f4-9849-502e1c69ad03",
+              "name": "cfg_keywords_prop",
+              "value": "Keywords",
+              "type": "string"
+            },
+            {
+              "id": "e47a6f83-4709-563d-aef9-9ff1caa9c831",
+              "name": "cfg_scraper_workflow_id",
+              "value": "4Y1JToHNzd2C8Vck",
+              "type": "string"
+            },
+            {
+              "id": "de09859e-8056-51a5-8bff-acb5de7af127",
+              "name": "cfg_max_clients",
+              "value": 25,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3745ec65-3ca9-5a62-837b-0161da8f5c81",
+      "name": "Dispatch Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -360,
+        300
+      ],
+      "notes": "cfg_website_prop / cfg_competitors_prop / cfg_keywords_prop name OPTIONAL Notion properties. If the tracker does not have them the values read as blank, which is safe — the register and the discovery agent fill the gap. What is NOT safe is putting competitors in the scraper's Config: that node is shared by every client in the sweep.\n\ncfg_scraper_workflow_id MUST be the id of the scraper workflow on THIS instance — the id in a workflow's URL. Re-importing the scraper gives it a new id, and a stale one here dispatches into nothing.\n\ncfg_max_clients is a cost brake: the sweep costs roughly $0.71 per client per day, so 25 clients is about $18/day. Raise it deliberately.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.notion.com/v1/databases/' + $('Dispatch Config').first().json.cfg_notion_db_id + '/query' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ page_size: 100 }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "f620a721-d14b-5d24-b1de-53af56a35861",
+      "name": "Notion — Read Clients",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -120,
+        300
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_WITH_NOTION_CREDENTIAL_ID",
+          "name": "Notion account"
+        }
+      },
+      "notes": "Reads the tracker with no server-side filter, deliberately: filtering in code means the run can REPORT what it skipped and why. A Notion filter would make a mistyped status look like a client that does not exist.\n\nOne page, 100 rows. Plan Dispatch warns if Notion says there are more.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Dispatch Config').first().json;\nconst res = $input.first().json;\nconst code = Number(res && res.statusCode);\nconst body = res && res.body !== undefined ? res.body : res;\nconst out = typeof body === 'string'\n  ? (function () { try { return JSON.parse(body); } catch (e) { return { raw: body }; } }())\n  : (body || {});\n\nif (!Number.isFinite(code) || code >= 400) {\n  const detail = String((out.message || out.error || out.raw ||\n                         JSON.stringify(out))).slice(0, 400);\n  throw new Error(\n    'Notion refused the client list (HTTP ' + (code || '?') + '): ' + detail +\n    '\\n\\nMost likely: the integration has not been shared with the database. ' +\n    'Open the Nucleus Intake database in Notion, ... menu, Connections, add the ' +\n    'integration this credential belongs to. A Notion credential alone grants nothing.'\n  );\n}\n\nconst pages = Array.isArray(out.results) ? out.results : [];\nif (out.has_more) {\n  console.log('Notion reports more than 100 rows. Only the first 100 are dispatched — ' +\n              'this workflow does not paginate yet.');\n}\n\n// Notion property shapes vary by type, so read defensively rather than assuming\n// one. A tracker column can be changed from rich_text to select by anyone with\n// edit rights, and that should not silently stop the whole sweep.\nconst readProp = (p) => {\n  if (!p) return '';\n  if (typeof p === 'string') return p;\n  if (Array.isArray(p.title))     return p.title.map((t) => t.plain_text || '').join('').trim();\n  if (Array.isArray(p.rich_text)) return p.rich_text.map((t) => t.plain_text || '').join('').trim();\n  if (p.select && p.select.name)  return String(p.select.name).trim();\n  if (p.status && p.status.name)  return String(p.status.name).trim();\n  if (typeof p.number === 'number') return String(p.number);\n  if (typeof p.email === 'string')  return p.email.trim();\n  if (Array.isArray(p.multi_select)) return p.multi_select.map((s) => s.name).join(', ');\n  // A Website column is naturally created as a URL property, and this function\n  // did not read that type — so it returned blank and the run degraded to\n  // sweeping the company name with no site for the agent to inspect.\n  if (typeof p.url === 'string') return p.url.trim();\n  if (typeof p.phone_number === 'string') return p.phone_number.trim();\n  if (p.formula) {\n    if (typeof p.formula.string === 'string') return p.formula.string.trim();\n    if (typeof p.formula.number === 'number') return String(p.formula.number);\n  }\n  if (p.date && p.date.start) return String(p.date.start);\n  return '';\n};\n\nconst slugProp   = cfg.cfg_slug_prop || 'Client slug';\nconst statusProp = cfg.cfg_status_prop || 'Status';\nconst skip = String(cfg.cfg_skip_statuses || '')\n  .split(/[,;\\n]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);\nconst limit = Number(cfg.cfg_max_clients) > 0 ? Number(cfg.cfg_max_clients) : 25;\n\nconst dispatched = [];\nconst skipped = [];\n\npages.forEach((page) => {\n  const props = page.properties || {};\n  const slug   = readProp(props[slugProp]);\n  const status = readProp(props[statusProp]);\n  // The title property is whatever it is called; find it by type rather than name.\n  let name = '';\n  Object.keys(props).forEach((k) => {\n    if (!name && props[k] && Array.isArray(props[k].title)) name = readProp(props[k]);\n  });\n\n  if (!slug) {\n    skipped.push({ name: name || page.id, status: status, why: 'no ' + slugProp });\n    return;\n  }\n  if (skip.indexOf(String(status).toLowerCase()) !== -1) {\n    skipped.push({ name: name || slug, status: status, why: 'status is ' + status });\n    return;\n  }\n  // Per-client targeting travels WITH the client. The scraper's Config node is\n  // shared by every client in the sweep, so anything client-specific has to be\n  // carried here or it gets applied to all of them — and persisted to the\n  // register on each one's bootstrap run.\n  dispatched.push({\n    client_slug   : slug,\n    client_name   : name || slug,\n    status        : status,\n    notion_page_id: page.id,\n    website       : readProp(props[cfg.cfg_website_prop || 'Website']),\n    competitors   : readProp(props[cfg.cfg_competitors_prop || 'Competitors']),\n    keywords      : readProp(props[cfg.cfg_keywords_prop || 'Keywords']),\n  });\n});\n\nconst overflow = dispatched.length > limit ? dispatched.length - limit : 0;\nconst run = dispatched.slice(0, limit);\n\nconsole.log('Dispatch plan: ' + run.length + ' client(s) to sweep, ' +\n            skipped.length + ' skipped.\\n' +\n            run.map((c) => '  RUN  ' + c.client_slug + '  (' + c.status + ')').join('\\n') +\n            (skipped.length ? '\\n' + skipped.map((c) => '  SKIP ' + c.name + ' — ' + c.why).join('\\n') : ''));\n\nif (!run.length) {\n  throw new Error(\n    'No client in the Notion tracker is eligible for a sweep.\\n\\n' +\n    pages.length + ' row(s) read, all skipped:\\n  ' +\n    (skipped.map((c) => c.name + ' — ' + c.why).join('\\n  ') || '(the database is empty)') +\n    '\\n\\nA row needs a non-empty \"' + slugProp + '\" and a \"' + statusProp +\n    '\" that is not one of: ' + (cfg.cfg_skip_statuses || '(none)') + '.'\n  );\n}\n\nreturn run.map((c, i) => ({ json: Object.assign({}, c, {\n  seq: i + 1, of: run.length, overflow: overflow,\n  skipped: skipped, planned: run.map((x) => x.client_slug),\n}) }));\n"
+      },
+      "id": "98e3205b-5137-5570-b919-3152b4253604",
+      "name": "Plan Dispatch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        120,
+        300
+      ],
+      "notes": "Filters in code so the run can say what it skipped and why. An empty plan throws rather than ending quietly — a sweep that silently does nothing is indistinguishable from a sweep that did not fire.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "b6b12e11-fec6-53c3-9879-3a69e22222d4",
+      "name": "Loop Clients",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        360,
+        300
+      ],
+      "notes": "One client at a time. Sequential keeps Apify concurrency and spend predictable.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Dispatch Config').first().json.cfg_scraper_workflow_id }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "schema": [],
+          "matchingColumns": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "fc946094-10a2-56bb-a33a-dbf63e7873f8",
+      "name": "Run Scraper",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        600,
+        440
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Runs the scraper as a sub-workflow, one execution per client, so every $input.all() inside it still sees exactly one client's records.\n\ncontinueRegularOutput on purpose: one client failing must not abandon the rest of the sweep. The failure is collected and reported at the end.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const client = $('Loop Clients').first().json;\nconst res = $input.first().json || {};\n\n// An errored sub-workflow arrives as { error: ... } because Run Scraper is\n// continueRegularOutput. Record it against the client rather than losing it.\nconst failed = !!(res.error || res.message && res.stack);\nconst detail = failed\n  ? String(res.error && (res.error.message || res.error) || res.message).slice(0, 300)\n  : null;\n\nreturn [{ json: {\n  client_slug: client.client_slug,\n  client_name: client.client_name,\n  status     : client.status,\n  ok         : !failed,\n  error      : detail,\n} }];\n"
+      },
+      "id": "edaec814-8c16-5ea0-a4cf-1afb1d1d0395",
+      "name": "Collect Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const results = $input.all().map((i) => i.json);\nconst plan = $('Plan Dispatch').first().json;\n\nconst ok = results.filter((r) => r.ok);\nconst bad = results.filter((r) => !r.ok);\n\nconst L = [];\nL.push(':satellite: *Nucleus daily sweep — ' + results.length + ' client' +\n       (results.length === 1 ? '' : 's') + '*');\nL.push(ok.length + ' succeeded' + (bad.length ? ', *' + bad.length + ' failed*' : ''));\n\nif (bad.length) {\n  L.push('');\n  bad.forEach((r) => L.push(':x: *' + r.client_slug + '* — ' + (r.error || 'unknown error')));\n}\nif (ok.length) {\n  L.push('');\n  L.push('_Swept:_ ' + ok.map((r) => r.client_slug).join(' · '));\n}\n\n// Skipped clients are reported every day on purpose. A client paused months ago\n// and forgotten is exactly the thing a daily line item surfaces.\nconst skipped = plan.skipped || [];\nif (skipped.length) {\n  L.push('');\n  L.push('_Skipped (' + skipped.length + '):_ ' +\n         skipped.map((s) => s.name + ' — ' + s.why).join(' · '));\n}\nif (plan.overflow) {\n  L.push(':warning: ' + plan.overflow + ' eligible client(s) were NOT swept — ' +\n         'cfg_max_clients caps the run.');\n}\n\nreturn [{ json: { slack_text: L.join('\\n') } }];\n"
+      },
+      "id": "8cb40913-52e6-5790-8b6f-db6fc0353628",
+      "name": "Sweep Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        600,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C0BG95A9DLM"
+        },
+        "text": "={{ $json.slack_text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true,
+          "unfurl_links": false
+        }
+      },
+      "id": "ff73c29f-44a0-50f7-9484-51fa390f4bf4",
+      "name": "Slack — Sweep Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        840,
+        160
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "9d45dc2d-3f16-5898-a995-f2b2df680bc8",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C0BG95A9DLM"
+        },
+        "text": "=:rotating_light: *Nucleus dispatcher failed*\nNode: {{ $json.execution?.lastNodeExecuted }}\nError: {{ $json.execution?.error?.message }}\nExecution: {{ $json.execution?.url }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "mrkdwn": true,
+          "unfurl_links": false
+        }
+      },
+      "id": "c57ab265-8a0d-5c51-8fe7-c0ef8784e5aa",
+      "name": "Slack — Dispatcher Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        -360,
+        700
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## One sweep, every client\n\nThe client list is the Notion tracker. Adding a\nclient is adding a row — nothing here changes.\n\nA row is swept unless its Status is in\ncfg_skip_statuses (Inactive, Paused). Exclusion\nrather than an allow-list, so a new status value\ndoes not silently stop a client being swept.\n\nEach client runs as its OWN execution of the\nscraper. That is why the scraper's twenty\n$input.all() aggregations stay correct without\nany change, and why one client failing does not\ntake the rest of the sweep with it.\n\nCost is roughly $0.71 per client per day.",
+        "height": 420,
+        "width": 420,
+        "color": 4
+      },
+      "id": "6ad50924-c859-5488-aa83-5cc03730320e",
+      "name": "Note — how this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -620,
+        -170
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule — Daily Sweep": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch Config": {
+      "main": [
+        [
+          {
+            "node": "Notion — Read Clients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion — Read Clients": {
+      "main": [
+        [
+          {
+            "node": "Plan Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Loop Clients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Clients": {
+      "main": [
+        [
+          {
+            "node": "Sweep Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Scraper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Scraper": {
+      "main": [
+        [
+          {
+            "node": "Collect Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Result": {
+      "main": [
+        [
+          {
+            "node": "Loop Clients",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sweep Summary": {
+      "main": [
+        [
+          {
+            "node": "Slack — Sweep Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Slack — Dispatcher Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "America/New_York"
+  },
+  "tags": []
+}

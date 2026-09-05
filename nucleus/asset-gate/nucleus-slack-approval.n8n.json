@@ -1,0 +1,724 @@
+{
+  "name": "Nucleus — Slack Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nucleus-approval",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "0adec3e3-2b08-5672-b5e0-6d95db31ed16",
+      "name": "Webhook — Slack Interactivity",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -220,
+        0
+      ],
+      "webhookId": "a22a1568-61d9-576e-a86b-ddc3bf42eb41"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Slack signs `v0:{timestamp}:{raw body}`. The HMAC itself is done by the Crypto\n// node rather than here, so this works regardless of which built-ins the Code\n// node sandbox exposes on a given n8n build.\nconst item    = $input.first();\nconst headers = item.json.headers || {};\nconst ts      = String(headers['x-slack-request-timestamp'] || '');\nconst sig     = String(headers['x-slack-signature'] || '');\n\n// The webhook must have Options -> Raw Body enabled. Fall back to reconstructing\n// the form encoding if it is not, and say so loudly rather than silently\n// verifying a body that is not the one Slack signed.\nlet raw = '', rawSource = '';\nconst bin = item.binary && item.binary.data;\nif (bin && bin.data) {\n  raw = Buffer.from(bin.data, 'base64').toString('utf8');\n  rawSource = 'binary';\n} else if (typeof item.json.body === 'string') {\n  raw = item.json.body;\n  rawSource = 'string';\n} else if (item.json.body && typeof item.json.body.payload === 'string') {\n  raw = 'payload=' + encodeURIComponent(item.json.body.payload);\n  rawSource = 'reconstructed';\n}\n\nconst now  = Math.floor(Date.now() / 1000);\nconst skew = Math.abs(now - Number(ts));\n\nlet reason = '';\nif (!ts || !sig)                      reason = 'missing Slack signature headers';\nelse if (!raw)                        reason = 'empty request body';\nelse if (!Number.isFinite(skew))      reason = 'unparseable timestamp';\nelse if (skew > 300)                  reason = 'timestamp outside the 5 minute replay window';\n\nreturn [{ json: {\n  sig_base:        'v0:' + ts + ':' + raw,\n  slack_signature: sig,\n  raw_body:        raw,\n  raw_source:      rawSource,\n  precheck_reason: reason,\n} }];"
+      },
+      "id": "4c7e6553-e8b0-5020-98d4-c50db0b35a5a",
+      "name": "Build Signature Base",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.sig_base }}",
+        "dataPropertyName": "computed_hmac",
+        "secret": "={{ $vars.SLACK_SIGNING_SECRET }}",
+        "encoding": "hex"
+      },
+      "id": "769856db-5c4f-5669-9b5e-e35a9485bcc1",
+      "name": "HMAC SHA256",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Constant-time compare so a wrong signature leaks nothing through timing.\nconst j = $json;\nif (j.precheck_reason) {\n  return [{ json: { valid: false, reason: j.precheck_reason, raw_body: j.raw_body } }];\n}\n\nconst mine = 'v0=' + String(j.computed_hmac || '');\nconst theirs = String(j.slack_signature || '');\n\nlet diff = mine.length ^ theirs.length;\nfor (let i = 0; i < Math.max(mine.length, theirs.length); i++) {\n  diff |= (mine.charCodeAt(i) || 0) ^ (theirs.charCodeAt(i) || 0);\n}\n\nreturn [{ json: {\n  valid: diff === 0,\n  reason: diff === 0 ? '' : 'signature mismatch (raw body source: ' + j.raw_source + ')',\n  raw_body: j.raw_body,\n} }];"
+      },
+      "id": "54196db7-06cb-5b69-89c3-2b60bae818ac",
+      "name": "Compare Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b39e3451-b771-57a7-8725-eb558ba8b644",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1a8292f-78a2-54a3-81b8-52c6ba7bf75c",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseCode": 401,
+        "responseBody": "={{ $json.reason || 'invalid signature' }}",
+        "options": {}
+      },
+      "id": "c77dd749-1e93-5f2b-9173-23ca391cab35",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Slack posts application/x-www-form-urlencoded with a single `payload` field.\nconst params  = new URLSearchParams($json.raw_body || '');\nconst payload = JSON.parse(params.get('payload') || '{}');\n\nconst user  = payload.user || {};\nconst actor = user.username || user.name || user.id || 'unknown';\n\n// --- someone clicked a button on the review card ---------------------------\nif (payload.type === 'block_actions') {\n  const a  = (payload.actions || [])[0] || {};\n  const id = String(a.action_id || '');\n\n  const kind = id === 'nucleus_approve' ? 'approve'\n             : id === 'nucleus_reject'  ? 'reject_open'\n             : 'ignore';\n\n  return [{ json: {\n    kind,\n    batch_id:   String(a.value || ''),\n    actor,\n    actor_id:   user.id || '',\n    trigger_id: payload.trigger_id || '',\n    channel:    (payload.channel || {}).id || '',\n    message_ts: (payload.message || {}).ts || '',\n  } }];\n}\n\n// --- the disapprove modal was submitted ------------------------------------\nif (payload.type === 'view_submission') {\n  const view  = payload.view || {};\n  let meta = {};\n  try { meta = JSON.parse(view.private_metadata || '{}'); } catch (_) {}\n  const values = (view.state || {}).values || {};\n  const reason = ((values.nucleus_reason || {}).reason_input || {}).value || '';\n\n  return [{ json: {\n    kind:       'reject_submit',\n    batch_id:   String(meta.batch_id || ''),\n    actor,\n    actor_id:   user.id || '',\n    channel:    meta.channel || '',\n    message_ts: meta.message_ts || '',\n    reason:     String(reason).trim(),\n  } }];\n}\n\nreturn [{ json: { kind: 'ignore', reason: 'unhandled interaction type: ' + payload.type } }];"
+      },
+      "id": "a1cfdcf9-26b3-54a4-9515-56a6c4ac77d1",
+      "name": "Parse Interaction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "dccc6587-c24d-53a1-a26b-d9115db8b1d8",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approve"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9bc21d65-655f-546f-acc3-490895f5e3ec",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "reject_open",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "open reject modal"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a656158f-c1b3-5d5f-96eb-c282e02b41b2",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "reject_submit",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reject submitted"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": 3,
+          "renameFallbackOutput": "ignore"
+        }
+      },
+      "id": "ccecbcae-840f-5e02-ba74-ac73934ae320",
+      "name": "Route Interaction",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1100,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "responseCode": 200,
+        "options": {}
+      },
+      "id": "42982d93-481e-5851-8ba3-76be33268c9d",
+      "name": "Ack Approve",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/functions/v1/nucleus-ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "x-nucleus-secret",
+              "value": "={{ $vars.NUCLEUS_SHARED_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ action: 'commit', batch_id: $json.batch_id, actor: $json.actor, idempotency_key: 'commit:' + $json.batch_id }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "2ea49026-d02d-5f86-b748-6e0527bd0530",
+      "name": "Commit Batch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        -400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "responseCode": 200,
+        "options": {}
+      },
+      "id": "6b3a6837-3245-5cb8-b498-ab4d5b63e244",
+      "name": "Ack Reject Click",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// A disapproval with no reason is operationally useless, so the button opens a\n// modal instead of rejecting immediately. private_metadata carries the batch\n// and the message coordinates through to the submission.\nconst j = $json;\nreturn [{ json: {\n  trigger_id: j.trigger_id,\n  view: {\n    type: 'modal',\n    callback_id: 'nucleus_reject_modal',\n    private_metadata: JSON.stringify({\n      batch_id: j.batch_id, channel: j.channel, message_ts: j.message_ts,\n    }),\n    title:  { type: 'plain_text', text: 'Disapprove batch' },\n    submit: { type: 'plain_text', text: 'Disapprove' },\n    close:  { type: 'plain_text', text: 'Cancel' },\n    blocks: [\n      { type: 'section', text: { type: 'mrkdwn',\n        text: 'Nothing will be written to Nucleus. What needs fixing?' } },\n      { type: 'input', block_id: 'nucleus_reason',\n        label: { type: 'plain_text', text: 'Reason' },\n        element: { type: 'plain_text_input', action_id: 'reason_input', multiline: true,\n                   placeholder: { type: 'plain_text', text: 'e.g. the Loss call is the wrong recording' } } },\n    ],\n  },\n} }];"
+      },
+      "id": "2a07f3cb-8037-5be6-b25f-ad03b50cddf0",
+      "name": "Build Reject Modal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/views.open",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ trigger_id: $json.trigger_id, view: $json.view }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "489b8e41-2ee3-5736-b8a6-6f73c25817db",
+      "name": "Slack — Open Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1780,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 200,
+        "responseBody": "={{ JSON.stringify({ response_action: \"clear\" }) }}",
+        "options": {}
+      },
+      "id": "0910525a-5dbd-5c22-ae11-d59dc9377353",
+      "name": "Close Modal",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/functions/v1/nucleus-ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "x-nucleus-secret",
+              "value": "={{ $vars.NUCLEUS_SHARED_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ action: 'reject', batch_id: $json.batch_id, actor: $json.actor, reason: $json.reason, idempotency_key: 'reject:' + $json.batch_id }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "f2374179-096c-5c2f-8065-645f16eac3dd",
+      "name": "Reject Batch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Rebuild the review card as a settled record of what happened. Built from the\n// edge function's response rather than from the original message, so it stays\n// correct whether it came from a button click or a modal submission.\nconst http     = $input.first().json;\nconst res      = http.body || http;\nconst status   = http.statusCode == null ? 200 : Number(http.statusCode);\nconst meta     = $('Parse Interaction').first().json;\nconst approved = meta.kind === 'approve';\n\nconst batch = res.batch || {};\nconst parts = Array.isArray(res.parts) ? res.parts : [];\n\nconst esc  = (s) => String(s == null ? '' : s)\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };\n\nconst LABEL = {\n  sales_calls:     'Sales call recordings',\n  organic_content: 'Best organic content',\n  cold_emails:     'Best cold emails',\n  best_ads:        'Best ads run',\n  market_intel:    'Company & competitor intel',\n};\n\nconst clientName = batch.company_name || batch.client_slug || 'Unknown client';\nconst failed     = status >= 400 || (!!res.error);\nconst rows       = res.rows_written == null ? null : Number(res.rows_written);\n\nconst blocks = [];\nlet headline;\n\nif (failed) {\n  headline = ':rotating_light: Nucleus send failed — ' + clientName;\n  blocks.push({ type: 'header', text: { type: 'plain_text', text: clip(headline, 150), emoji: true } });\n  blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(\n    '*' + esc(meta.actor) + '* approved this, but the write did not complete.\\n```'\n    + clip(esc(res.detail || res.error || ('HTTP ' + status)), 1200) + '```', 2900) } });\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: 'The batch is parked as `commit_failed` — fix the cause and click Approve again on a fresh card, '\n        + 'or re-run `commit` for batch `' + esc(meta.batch_id) + '`.' }] });\n} else if (approved) {\n  headline = ':white_check_mark: Sent to Nucleus — ' + clientName;\n  blocks.push({ type: 'header', text: { type: 'plain_text', text: clip(headline, 150), emoji: true } });\n\n  const committed = parts.filter(p => p.status === 'ready');\n  const lines = committed.map(p =>\n    '• *' + (LABEL[p.part_key] || p.part_key) + '* — ' + p.item_count\n    + ' item' + (p.item_count === 1 ? '' : 's'));\n\n  blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(\n    (res.already ? '_Already sent — this click changed nothing._\\n\\n' : '')\n    + (lines.length ? lines.join('\\n') : '_No categories held usable items._')\n    + (rows == null ? '' : '\\n\\n*' + rows + '* row' + (rows === 1 ? '' : 's') + ' written to `nucleus_assets`.'),\n    2900) } });\n\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: 'Approved by *' + esc(meta.actor) + '*  ·  batch `' + esc(batch.id || meta.batch_id) + '`' }] });\n} else {\n  headline = ':no_entry: Disapproved — ' + clientName;\n  blocks.push({ type: 'header', text: { type: 'plain_text', text: clip(headline, 150), emoji: true } });\n  blocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(\n    '*Reason*\\n' + (esc(meta.reason) || '_none given_')\n    + '\\n\\nNothing was written to Nucleus. Fix the assets in the intake or the source '\n    + 'workflow, then re-run the category to reopen a batch for this client.', 2900) } });\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: 'Disapproved by *' + esc(meta.actor) + '*  ·  batch `' + esc(batch.id || meta.batch_id) + '`' }] });\n}\n\nreturn [{ json: {\n  channel:      meta.channel    || batch.slack_channel || '',\n  message_ts:   meta.message_ts || batch.slack_ts      || '',\n  slack_text:   headline,\n  slack_blocks: blocks,\n} }];"
+      },
+      "id": "5832334f-5462-53bb-80d4-47b3d4582a77",
+      "name": "Build Decision Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, ts: $json.message_ts, text: $json.slack_text, blocks: $json.slack_blocks }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "f45e5429-7a21-5f36-9059-e5cf1ef4be6d",
+      "name": "Slack — Update Review Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "responseCode": 200,
+        "options": {}
+      },
+      "id": "16321a78-556b-5000-ae0e-5d2bc921a9a6",
+      "name": "Ignore",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1340,
+        360
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "4391f72a-db16-5089-9891-4a67e7771279",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -220,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $vars.NUCLEUS_REVIEW_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:rotating_light: *Nucleus approval handler failed*\nnode: {{ $json.execution?.lastNodeExecuted }}\nerror: {{ $json.execution?.error?.message }}\nexecution: {{ $json.execution?.url }}",
+        "otherOptions": {}
+      },
+      "id": "e33ea594-3bee-53b0-8e21-0bc5f82ed6ba",
+      "name": "Slack — Approval Handler Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "width": 660,
+        "height": 240,
+        "content": "## 1 · Verify before anything else\n\nThis endpoint is public. Slack signs every request; an unsigned or replayed one must never reach `commit`.\n\nThe HMAC is done by the **Crypto** node rather than in a Code node so it does not depend on which built-ins the Code sandbox exposes.\n\n⚠️ The webhook needs **Options → Raw Body** on. Slack signs the exact bytes it sent — a re-encoded body will not match. `Compare Signature` reports which source it used when a mismatch happens, so a misconfigured Raw Body is obvious instead of silent."
+      },
+      "id": "0e674c37-e6de-5c56-b2d0-7d72b3b14440",
+      "name": "Note — Verify",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "width": 420,
+        "height": 180,
+        "content": "## 2 · Ack inside 3 seconds\n\nSlack retries anything slower and shows the user an error.\n\nEvery branch responds **first**, then does the slow work: commit, modal, or update."
+      },
+      "id": "88b726fd-8ec2-5890-b744-ee9e434eebd3",
+      "name": "Note — Ack",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        -620
+      ]
+    },
+    {
+      "parameters": {
+        "width": 420,
+        "height": 200,
+        "content": "## 3 · The only writer\n\n`commit` is the single place `nucleus_assets` is written, and it only accepts a batch sitting in `ready_for_review`.\n\nA double click, a Slack retry, or two reviewers racing all land on the same guarded update — the second one gets `already: true` and writes nothing twice."
+      },
+      "id": "622a93d7-0207-5834-a8ff-d6218c224f4d",
+      "name": "Note — Write",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1960,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook — Slack Interactivity": {
+      "main": [
+        [
+          {
+            "node": "Build Signature Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Signature Base": {
+      "main": [
+        [
+          {
+            "node": "HMAC SHA256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HMAC SHA256": {
+      "main": [
+        [
+          {
+            "node": "Compare Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Parse Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Interaction": {
+      "main": [
+        [
+          {
+            "node": "Route Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Interaction": {
+      "main": [
+        [
+          {
+            "node": "Ack Approve",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ack Reject Click",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Close Modal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Approve": {
+      "main": [
+        [
+          {
+            "node": "Commit Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Commit Batch": {
+      "main": [
+        [
+          {
+            "node": "Build Decision Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Reject Click": {
+      "main": [
+        [
+          {
+            "node": "Build Reject Modal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reject Modal": {
+      "main": [
+        [
+          {
+            "node": "Slack — Open Modal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close Modal": {
+      "main": [
+        [
+          {
+            "node": "Reject Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject Batch": {
+      "main": [
+        [
+          {
+            "node": "Build Decision Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Decision Message": {
+      "main": [
+        [
+          {
+            "node": "Slack — Update Review Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Slack — Approval Handler Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": []
+}

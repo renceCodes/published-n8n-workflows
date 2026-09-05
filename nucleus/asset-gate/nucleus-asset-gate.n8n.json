@@ -1,0 +1,455 @@
+{
+  "name": "Nucleus — Asset Gate",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nucleus-gate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "4665c83f-38c7-51ee-a50a-cdfd6ebd00e9",
+      "name": "Webhook — Part Ready",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        0
+      ],
+      "webhookId": "f344a95c-2396-586a-9317-e549363e0fe6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8ff381e8-94f1-5b54-ab2e-b435ff2ef9fe",
+              "leftValue": "={{ $json.headers['x-gate-secret'] }}",
+              "rightValue": "={{ $vars.NUCLEUS_GATE_SECRET }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5cf9493c-e329-5f7c-a595-f14021314cec",
+      "name": "Verify Gate Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        60,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 202,
+        "responseBody": "={{ JSON.stringify({ accepted: true, execution_id: $execution.id }) }}",
+        "options": {}
+      },
+      "id": "630e90d5-d581-501c-b728-543d9a896b71",
+      "name": "Respond 202 Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        280,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 401,
+        "responseBody": "={{ JSON.stringify({ error: \"unauthorized\" }) }}",
+        "options": {}
+      },
+      "id": "2b39df57-fbe1-5ac8-a6bc-da52ded059c8",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        280,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ---------------------------------------------------------------------------\n// One doorway, three upstream shapes. Everything that finishes an asset\n// category lands here and leaves as a nucleus-ingest `upsert_part` body.\n//\n//   A. Lovable step 16  -> { event:'onboarding.completed', client, engines_active, payload }\n//                          carries organic_content + cold_emails + best_ads at once\n//   B. asset-intelligence / any explicit caller\n//                       -> { part:'sales_calls', client, status, items, summary }\n//   C. the scrape workflow's legacy shape\n//                       -> { nucleus_id, source, records }\n// ---------------------------------------------------------------------------\nconst root = $input.first().json;\nconst body = root.body || root;\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\nconst arr = (v) => (Array.isArray(v) ? v : []);\nconst clean = (rows, keys) =>\n  arr(rows).filter(r => r && keys.some(k => str(r[k]) !== '' || arr(r[k]).length));\n\nconst client = body.client || {};\nlet clientSlug = str(client.client_slug) || str(body.nucleus_id) || str(body.client_slug);\n\nlet engines = arr(body.engines_active).map(str).filter(Boolean);\nlet parts = [];\nlet mode = '';\nlet enginesFinal = false;\n\n// ---- C. legacy scrape shape ------------------------------------------------\nif (!body.part && !body.parts && Array.isArray(body.records)) {\n  mode = 'scrape';\n  parts = [{\n    part: 'market_intel',\n    status: body.records.length ? 'ready' : 'skipped',\n    items: body.records,\n    source: str(body.source) || 'multi-platform-scrape',\n    summary: { records: body.records.length },\n  }];\n}\n\n// ---- A. full submission ----------------------------------------------------\nelse if (/onboarding\\.completed/i.test(str(body.event)) || body.payload) {\n  mode = 'submission';\n  // This is the ONE caller that actually knows which engines are on, so it is\n  // the one allowed to settle the question. Until it does, the gate must not\n  // call a batch complete — cold_emails and best_ads may still be owed.\n  enginesFinal = true;\n  const p = body.payload || {};\n  const organic = clean(p.organic_content, ['url', 'platform', 'why']);\n  const emails  = clean(p.cold_emails,     ['subject', 'body', 'why']);\n  const ads     = clean(p.best_ads,        ['platform', 'link', 'copy', 'uploads']);\n\n  // Ad creative uploads live under uploads.best_ads in the submission payload;\n  // fold them back onto the matching row so the gate sees one object per ad.\n  const adUploads = arr((body.uploads || {}).best_ads);\n  ads.forEach((a, i) => {\n    if (!arr(a.uploads).length && adUploads[i]) {\n      a.uploads = arr(adUploads[i].files || adUploads[i].uploads);\n    }\n  });\n\n  const on = new Set(engines.map(e => e.toLowerCase()));\n  // The raw URLs from the submission are the WEAK version of this category:\n  // the step 7 extraction workflow reports the same links carrying their\n  // transcripts, engagement and analysis. Whichever lands second must not win,\n  // so this one yields to anything already settled.\n  parts.push({ part: 'organic_content', status: organic.length ? 'ready' : 'skipped',\n               items: organic, source: 'intake-step-16-raw', only_if_absent: true,\n               summary: { count: organic.length } });\n\n  // Only report a category the client was actually asked for. Reporting a\n  // disabled engine as \"skipped\" would be honest but noisy; the edge function\n  // never expects it, so sending it at all would be misleading.\n  if (on.has('cold_email')) {\n    parts.push({ part: 'cold_emails', status: emails.length ? 'ready' : 'skipped',\n                 items: emails, source: 'intake-step-7',\n                 summary: { count: emails.length } });\n  }\n  if (on.has('paid_ads')) {\n    parts.push({ part: 'best_ads', status: ads.length ? 'ready' : 'skipped',\n                 items: ads, source: 'intake-step-7',\n                 summary: { count: ads.length } });\n  }\n}\n\n// ---- step 7 raw submission: not ours ---------------------------------------\n// The best-contents payload carries its links under `data`, and the extraction\n// workflow is what turns them into content. Landing it here would register two\n// empty categories and settle a batch that has had nothing extracted yet.\nelse if (/step\\.existing_content\\.submitted/i.test(str(body.event))) {\n  throw new Error('Step 7 payloads go to the /webhook/best-contents extraction ' +\n    'workflow, not to the gate. That workflow reports organic_content and ' +\n    'competitor_content here once the links have actually been extracted.');\n}\n\n// ---- B. explicit single part or pre-built list -----------------------------\nelse {\n  mode = 'explicit';\n  parts = arr(body.parts).length ? arr(body.parts) : [{\n    part:    str(body.part),\n    status:  str(body.status),\n    items:   arr(body.items),\n    summary: body.summary || {},\n    source:  str(body.source),\n    error:   str(body.error),\n  }];\n}\n\nif (!clientSlug) {\n  throw new Error('No client_slug on the payload. mode=' + mode\n    + ' keys=' + Object.keys(body).join(','));\n}\nif (!parts.length) {\n  throw new Error('Payload carried no asset categories. mode=' + mode\n    + ' keys=' + Object.keys(body).join(','));\n}\n\nreturn [{\n  json: {\n    action: 'upsert_part',\n    idempotency_key: str(body.idempotency_key) || (clientSlug + ':' + mode + ':' + $execution.id),\n    client: {\n      client_slug:  clientSlug,\n      company_name: str(client.company_name) || str(body.company_name),\n      email:        str(client.email),\n    },\n    engines_active: engines,\n    engines_final: enginesFinal,\n    parts,\n    _mode: mode,\n  },\n}];"
+      },
+      "id": "b52f2143-feee-5f0b-9d8f-e998a31d93b3",
+      "name": "Normalize Parts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/functions/v1/nucleus-ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "x-nucleus-secret",
+              "value": "={{ $vars.NUCLEUS_SHARED_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "d0b64c9e-ed05-521a-b39d-5ec26f15bf16",
+      "name": "Upsert Part → nucleus-ingest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "52e8c7be-da05-565a-8116-3e73eeecd77c",
+              "leftValue": "={{ $json.should_post_review }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6ee1bbda-5b01-5e03-a4b7-e2db7ed850a4",
+      "name": "Review Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        940,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Build the review card. This is the only thing a human sees before the assets\n// become visible inside Nucleus, so it has to show what is actually in the\n// batch - including the parts that arrived empty or broken.\nconst res    = $input.first().json;\nconst batch  = res.batch || {};\nconst parts  = Array.isArray(res.parts) ? res.parts : [];\n\nconst esc  = (s) => String(s == null ? '' : s)\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };\n\nconst LABEL = {\n  sales_calls:        'Sales call recordings',\n  organic_content:    'Best organic content',\n  competitor_content: \"Competitors' best content\",\n  cold_emails:        'Best cold emails',\n  best_ads:           'Best ads run',\n  market_intel:       'Company & competitor intel',\n};\nconst ICON = { ready: ':white_check_mark:', skipped: ':heavy_minus_sign:', failed: ':x:',\n               pending: ':hourglass_flowing_sand:', in_progress: ':hourglass_flowing_sand:' };\n// A category missing from ORDER is silently absent from the card, and the\n// reviewer approves a batch containing something they were never shown. Any new\n// part key belongs here the moment it exists.\nconst ORDER = ['sales_calls', 'organic_content', 'competitor_content',\n               'cold_emails', 'best_ads', 'market_intel'];\n\nconst expected = Array.isArray(batch.expected_parts) ? batch.expected_parts : [];\nconst shown = ORDER.filter(k => expected.includes(k));\nconst byKey = Object.fromEntries(parts.map(p => [p.part_key, p]));\n\nconst totalItems = shown.reduce((n, k) => n + (byKey[k]?.item_count || 0), 0);\nconst failed     = shown.filter(k => byKey[k]?.status === 'failed');\nconst skipped    = shown.filter(k => byKey[k]?.status === 'skipped');\nconst clientName = batch.company_name || batch.client_slug || 'Unknown client';\n\nconst blocks = [];\nblocks.push({ type: 'header', text: { type: 'plain_text',\n  text: clip('Nucleus assets ready for review — ' + clientName, 150), emoji: true } });\n\nblocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n  text: '*' + esc(batch.client_slug || '-') + '*  ·  '\n      + totalItems + ' item' + (totalItems === 1 ? '' : 's') + ' across '\n      + shown.length + ' categor' + (shown.length === 1 ? 'y' : 'ies')\n      + (batch.engines_active?.length ? '  ·  engines: ' + esc(batch.engines_active.join(', ')) : '') }] });\n\nblocks.push({ type: 'divider' });\n\n// One line per expected category, in intake order.\nconst lines = shown.map(k => {\n  const p = byKey[k] || { status: 'pending', item_count: 0 };\n  const icon = ICON[p.status] || ':grey_question:';\n  let detail;\n  if (p.status === 'ready') {\n    detail = p.item_count + ' item' + (p.item_count === 1 ? '' : 's');\n    // A category can succeed overall and still have lost individual files.\n    // Surfacing that here is the difference between approving 3 calls and\n    // approving 3 calls while quietly dropping a fourth.\n    const s = p.summary || {};\n    const side = [];\n    if (s.failed) side.push(s.failed + ' failed');\n    if (s.manual) side.push(s.manual + ' need manual handling');\n    if (side.length) detail += '  _(' + side.join(', ') + ')_';\n  }\n  else if (p.status === 'skipped') detail = '_none supplied — will not be sent_';\n  else if (p.status === 'failed')  detail = '_failed: ' + esc(clip(p.error || 'unknown error', 160)) + '_';\n  else                             detail = '_still collecting_';\n  return icon + '  *' + LABEL[k] + '*  —  ' + detail;\n});\nblocks.push({ type: 'section', text: { type: 'mrkdwn', text: clip(lines.join('\\n'), 2900) } });\n\n// Sales calls carry a Google Doc each; link them so the reviewer can actually read\n// what is about to be committed rather than approving a count.\nconst calls = byKey.sales_calls;\nif (calls?.status === 'ready' && Array.isArray(calls.payload) && calls.payload.length) {\n  const links = calls.payload.slice(0, 10).map(c => {\n    const name = esc(clip(c.asset_title || c.file_name || 'call', 70));\n    const tag  = c.tag ? ' _(' + esc(c.tag) + ')_' : '';\n    return c.doc_url ? '• <' + c.doc_url + '|' + name + '>' + tag : '• ' + name + tag;\n  });\n  if (calls.payload.length > 10) links.push('• _…and ' + (calls.payload.length - 10) + ' more_');\n  blocks.push({ type: 'section', text: { type: 'mrkdwn',\n    text: clip('*Transcribed calls*\\n' + links.join('\\n'), 2900) } });\n}\n\n// Extracted content carries a Google Doc each, exactly as calls do. Same\n// reasoning: a reviewer should be able to read what is about to be committed\n// instead of approving a number.\nfor (const key of ['organic_content', 'competitor_content']) {\n  const part = byKey[key];\n  if (part?.status !== 'ready' || !Array.isArray(part.payload) || !part.payload.length) continue;\n  const rows = part.payload.slice(0, 10).map(it => {\n    const name = esc(clip((it.analysis && it.analysis.title) || it.title || it.url || 'item', 70));\n    const plat = it.platform ? ' _(' + esc(it.platform) + ')_' : '';\n    const bad  = it.ok === false ? ' :x:' : '';\n    return it.doc_url ? '• <' + it.doc_url + '|' + name + '>' + plat + bad\n                      : '• ' + name + plat + bad;\n  });\n  if (part.payload.length > 10) rows.push('• _…and ' + (part.payload.length - 10) + ' more_');\n  blocks.push({ type: 'section', text: { type: 'mrkdwn',\n    text: clip('*' + LABEL[key] + '*\\n' + rows.join('\\n'), 2900) } });\n}\n\nif (failed.length || skipped.length) {\n  const notes = [];\n  if (failed.length)  notes.push(':warning: Approving now sends the batch *without* ' + failed.map(k => LABEL[k]).join(', ') + '.');\n  if (skipped.length) notes.push(':information_source: Empty on the intake form: ' + skipped.map(k => LABEL[k]).join(', ') + '.');\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: clip(notes.join('\\n'), 2900) }] });\n}\n\nblocks.push({ type: 'divider' });\nblocks.push({\n  type: 'actions',\n  block_id: 'nucleus_decision',\n  elements: [\n    { type: 'button', style: 'primary', action_id: 'nucleus_approve',\n      text: { type: 'plain_text', text: 'Approve & send to Nucleus', emoji: true },\n      value: String(batch.id),\n      confirm: {\n        title:   { type: 'plain_text', text: 'Send to Nucleus?' },\n        text:    { type: 'mrkdwn', text: 'This writes ' + totalItems + ' item'\n                   + (totalItems === 1 ? '' : 's') + ' for *' + esc(clientName)\n                   + '* into the Nucleus project. It becomes visible in the app immediately.' },\n        confirm: { type: 'plain_text', text: 'Send it' },\n        deny:    { type: 'plain_text', text: 'Cancel' },\n      } },\n    { type: 'button', style: 'danger', action_id: 'nucleus_reject',\n      text: { type: 'plain_text', text: 'Disapprove', emoji: true },\n      value: String(batch.id) },\n  ],\n});\n\nblocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n  text: 'batch `' + esc(batch.id) + '`  ·  n8n execution `' + $execution.id + '`' }] });\n\nreturn [{ json: {\n  batch_id:     batch.id,\n  client_name:  clientName,\n  slack_blocks: blocks,\n  slack_text:   'Nucleus assets ready for review — ' + clientName\n                + ' (' + totalItems + ' items). Approve or disapprove in Slack.',\n} }];"
+      },
+      "id": "fa3af959-47d1-5212-b0e4-c7823107e75c",
+      "name": "Build Review Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $vars.NUCLEUS_REVIEW_CHANNEL }}",
+          "mode": "id"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ JSON.stringify($json.slack_blocks) }}",
+        "text": "={{ $json.slack_text }}",
+        "otherOptions": {}
+      },
+      "id": "97358ac9-c37c-56c2-9ba4-330fe8a91ce5",
+      "name": "Slack — Post Review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1380,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/functions/v1/nucleus-ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_ANON_KEY }}"
+            },
+            {
+              "name": "x-nucleus-secret",
+              "value": "={{ $vars.NUCLEUS_SHARED_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ action: 'mark_review_posted', batch_id: $('Build Review Message').first().json.batch_id, slack_channel: $json.channel, slack_ts: $json.ts }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c40317be-e901-563c-823f-58fd6434add7",
+      "name": "Mark Review Posted",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        -240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "67be7701-7fec-5e00-bbfe-04ab28e0b291",
+      "name": "Still Collecting",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1160,
+        20
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "4a828483-599d-553a-94a6-89aa9f42b5c1",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $vars.NUCLEUS_REVIEW_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:rotating_light: *Nucleus asset gate failed*\nworkflow: {{ $json.workflow?.name }}\nnode: {{ $json.execution?.lastNodeExecuted }}\nerror: {{ $json.execution?.error?.message }}\nexecution: {{ $json.execution?.url }}",
+        "otherOptions": {}
+      },
+      "id": "1ee84efd-040e-5925-b594-4b5cef9e42b9",
+      "name": "Slack — Gate Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        60,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "width": 460,
+        "height": 240,
+        "content": "## 1 · One doorway\n\nEvery asset category enters here, whenever it finishes:\n\n• **step 5** → `asset-intelligence` finishes transcribing → `sales_calls`\n• **step 6** → `nucleus-scrape` finishes Apify → `market_intel`\n• **step 16** → the intake submission → `organic_content`, `cold_emails`, `best_ads`\n\nThe 202 is sent before any work, so a slow gate never blocks the caller."
+      },
+      "id": "18059865-bff0-5520-b03d-a4264ce35e5e",
+      "name": "Note — Intake",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -180,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "width": 400,
+        "height": 160,
+        "content": "## 2 · The gate\n\n`nucleus-ingest` holds the readiness ledger in Postgres, because the parts arrive minutes-to-days apart in **separate executions**.\n\n`should_post_review` is true exactly once — the edge function flips the batch to `ready_for_review` under a status guard, so two parts landing at the same moment still produce one Slack card."
+      },
+      "id": "0058ed7d-715f-564b-b26e-9902065e0bf7",
+      "name": "Note — Gate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        920,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "width": 400,
+        "height": 140,
+        "content": "## 3 · Human decision\n\nNothing has touched `nucleus_assets` yet. The buttons on this card are handled by the **Nucleus — Slack Approval** workflow, which is what actually calls `commit`."
+      },
+      "id": "850e00f1-7781-55f5-b65b-0749bcc46663",
+      "name": "Note — Decision",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        -420
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook — Part Ready": {
+      "main": [
+        [
+          {
+            "node": "Verify Gate Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Gate Secret": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202 Accepted": {
+      "main": [
+        [
+          {
+            "node": "Normalize Parts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Parts": {
+      "main": [
+        [
+          {
+            "node": "Upsert Part → nucleus-ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Part → nucleus-ingest": {
+      "main": [
+        [
+          {
+            "node": "Review Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review Needed?": {
+      "main": [
+        [
+          {
+            "node": "Build Review Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Still Collecting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Review Message": {
+      "main": [
+        [
+          {
+            "node": "Slack — Post Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Post Review": {
+      "main": [
+        [
+          {
+            "node": "Mark Review Posted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Slack — Gate Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": []
+}

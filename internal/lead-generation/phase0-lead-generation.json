@@ -1,0 +1,412 @@
+{
+  "name": "FlowOps · Phase 0 — Lead Generation (Apify → Smartlead + Reply→Slack)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## PHASE 0 — Lead Generation\\n### Branch A · Steps 1–2 (n8n-owned)\\n**1. Apify** scrapes prospects by niche → **2.** push into **Smartlead** campaigns, tagged with the `niche` custom field.\\n\\nSchedule runs intermittently (default: every 6h — tune below).",
+        "height": 220,
+        "width": 720,
+        "color": 5
+      },
+      "id": "note-a",
+      "name": "Sticky · Branch A",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Steps 3 & 4 run OUTSIDE n8n\\n**3. Claude Haiku personalization (Backfill)** → hourly **Mac cron**.\\n**4. Cold email drip** → handled **inside Smartlead**.\\n\\nIntentionally NOT in this workflow — per the source of truth, step 3 'just moved off n8n → your Mac' and step 4 is Smartlead-internal.",
+        "height": 220,
+        "width": 460,
+        "color": 3
+      },
+      "id": "note-offn8n",
+      "name": "Sticky · Off-n8n (3 & 4)",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1620,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## PHASE 0 — Lead Generation\\n### Branch B · Step 5 (n8n-owned)\\n**5.** Smartlead reply → webhook → **Slack 'new lead'** notification.\\n\\nPoint a Smartlead webhook (Email Reply event) at this node's Production URL.",
+        "height": 200,
+        "width": 720,
+        "color": 5
+      },
+      "id": "note-b",
+      "name": "Sticky · Branch B",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### ⚙️ Setup before activating\\n- Set env vars **APIFY_TOKEN** and **SMARTLEAD_API_KEY** (or swap the expressions for n8n credentials).\\n- Actor is pre-set to **lukaskrivka~google-maps-with-contact-details** (emails on by default).\\n- In **Set Niches**: replace the 6 `REPLACE_CAMPAIGN_ID_*` values and set **LOCATION** to your target city/market.\\n- Attach a **Slack** credential and set the channel ID on **Slack · New Lead**.\\n- Apify `run-sync` caps at **300s** — if a niche times out, lower `PER_SEARCH` or narrow LOCATION (or ask for the async-poll variant).",
+        "height": 280,
+        "width": 460,
+        "color": 4
+      },
+      "id": "note-setup",
+      "name": "Sticky · Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1620,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule (intermittent)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        260,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// PHASE 0 · STEP 1 — niche -> Apify actor + Smartlead campaign mapping.\n// DEFAULT ACTOR: Google Maps with Contact Details (emails ON by default).\n//   API id (tilde form): lukaskrivka~google-maps-with-contact-details\n//   raw actorId:         WnMxbsRLNbPeYL6ge\n//   store:               https://apify.com/lukaskrivka/google-maps-with-contact-details\n// You only need to: (1) replace the Smartlead campaign IDs, (2) set LOCATION to your\n// target market. Narrowing LOCATION to a city (e.g. \"Austin, USA\") gives better leads\n// and keeps each run under Apify's 300s run-sync cap.\nconst ACTOR = \"lukaskrivka~google-maps-with-contact-details\";\nconst LOCATION = \"United States\";   // e.g. \"Austin, USA\" / \"Miami, USA\" for tighter targeting\nconst PER_SEARCH = 50;              // results per niche per run (keep modest for run-sync)\n\nconst niches = [\n  { niche: \"financial advisors\", term: \"financial advisor\",    campaign: \"REPLACE_CAMPAIGN_ID_FINANCIAL_ADVISORS\" },\n  { niche: \"mortgage brokers\",   term: \"mortgage broker\",       campaign: \"REPLACE_CAMPAIGN_ID_MORTGAGE_BROKERS\" },\n  { niche: \"MCA\",                term: \"merchant cash advance\",  campaign: \"REPLACE_CAMPAIGN_ID_MCA\" },\n  { niche: \"agencies\",           term: \"marketing agency\",       campaign: \"REPLACE_CAMPAIGN_ID_AGENCIES\" },\n  { niche: \"fitness coaches\",    term: \"fitness coach\",          campaign: \"REPLACE_CAMPAIGN_ID_FITNESS_COACHES\" },\n  { niche: \"recruiters\",         term: \"recruiting agency\",      campaign: \"REPLACE_CAMPAIGN_ID_RECRUITERS\" }\n];\n\nreturn niches.map(n => ({\n  json: {\n    niche: n.niche,\n    apifyActorId: ACTOR,\n    smartleadCampaignId: n.campaign,\n    apifyInput: {\n      searchStringsArray: [n.term],\n      locationQuery: LOCATION,\n      maxCrawledPlacesPerSearch: PER_SEARCH,\n      language: \"en\",\n      skipClosedPlaces: true\n    }\n  }\n}));"
+      },
+      "id": "niche-config",
+      "name": "Set Niches (config)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop-niches",
+      "name": "Loop Over Niches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        720,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.apify.com/v2/acts/{{ $json.apifyActorId }}/run-sync-get-dataset-items",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "clean",
+              "value": "true"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.apifyInput) }}",
+        "options": {}
+      },
+      "id": "apify-run",
+      "name": "Apify · Scrape Niche",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// PHASE 0 · STEP 2 — map google-maps-with-contact-details output into Smartlead's\n// lead_list shape, tagging each lead with the niche custom field.\n// Output schema of this actor: emails[] , phones[] , title (business name), website,\n// city, address, etc. Only places that exposed an email are kept.\nconst cfg = $('Loop Over Niches').first().json;\nconst niche = cfg.niche;\nconst campaignId = cfg.smartleadCampaignId;\n\nconst records = $input.all().map(i => i.json);\n\nconst lead_list = records\n  .map(r => {\n    const email = (Array.isArray(r.emails) && r.emails[0]) || r.email || '';\n    const phone = (Array.isArray(r.phones) && r.phones[0]) || r.phone || r.phoneUnformatted || '';\n    return {\n      email: email,\n      first_name: '',                          // Maps returns a business, not a person.\n      last_name: '',                           // Backfill personalizes off company/city/niche.\n      company_name: r.title || r.name || '',\n      phone_number: phone,\n      website: r.website || r.url || '',\n      location: r.city || r.address || '',     // city feeds the Backfill personalization\n      custom_fields: { niche: niche, city: r.city || '' }\n    };\n  })\n  .filter(l => l.email)                        // Smartlead requires an email\n  .slice(0, 400);                              // Smartlead cap: 400 leads / request\n\nreturn [{\n  json: {\n    campaign_id: campaignId,\n    niche: niche,\n    lead_count: lead_list.length,\n    body: {\n      lead_list: lead_list,\n      settings: {\n        ignore_global_block_list: false,\n        ignore_unsubscribe_list: false,\n        ignore_duplicate_leads_in_other_campaign: false\n      }\n    }\n  }\n}];"
+      },
+      "id": "build-payload",
+      "name": "Map → Smartlead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://server.smartlead.ai/api/v1/campaigns/{{ $json.campaign_id }}/leads",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "api_key",
+              "value": "={{ $env.SMARTLEAD_API_KEY }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "id": "smartlead-add",
+      "name": "Smartlead · Add Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1400,
+        120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "sourcing-done",
+      "name": "Sourcing Run Complete",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smartlead-reply",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "smartlead-webhook",
+      "name": "Smartlead Reply Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        260,
+        700
+      ],
+      "webhookId": "smartlead-reply-phase0"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "lead_email",
+              "type": "string",
+              "value": "={{ $json.body.to_email || $json.body.lead_email || $json.body.email || '' }}"
+            },
+            {
+              "id": "f2",
+              "name": "lead_name",
+              "type": "string",
+              "value": "={{ $json.body.to_name || $json.body.lead_name || (($json.body.first_name || '') + ' ' + ($json.body.last_name || '')).trim() }}"
+            },
+            {
+              "id": "f3",
+              "name": "campaign_name",
+              "type": "string",
+              "value": "={{ $json.body.campaign_name || $json.body.campaign_id || '' }}"
+            },
+            {
+              "id": "f4",
+              "name": "reply_snippet",
+              "type": "string",
+              "value": "={{ ($json.body.reply_message && ($json.body.reply_message.text || $json.body.reply_message.html)) || $json.body.reply_body || $json.body.message || '' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "format-reply",
+      "name": "Format Reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "REPLACE_SLACK_CHANNEL_ID",
+          "mode": "id"
+        },
+        "messageType": "text",
+        "text": "=:tada: *New lead reply* (Smartlead)\\n*From:* {{ $json.lead_name }} <{{ $json.lead_email }}>\\n*Campaign:* {{ $json.campaign_name }}\\n*Reply:* {{ $json.reply_snippet }}",
+        "otherOptions": {}
+      },
+      "id": "slack-notify",
+      "name": "Slack · New Lead",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        700
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule (intermittent)": {
+      "main": [
+        [
+          {
+            "node": "Set Niches (config)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Niches (config)": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Niches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Niches": {
+      "main": [
+        [
+          {
+            "node": "Sourcing Run Complete",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Apify · Scrape Niche",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify · Scrape Niche": {
+      "main": [
+        [
+          {
+            "node": "Map → Smartlead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map → Smartlead": {
+      "main": [
+        [
+          {
+            "node": "Smartlead · Add Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Smartlead · Add Leads": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Niches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Smartlead Reply Webhook": {
+      "main": [
+        [
+          {
+            "node": "Format Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Reply": {
+      "main": [
+        [
+          {
+            "node": "Slack · New Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

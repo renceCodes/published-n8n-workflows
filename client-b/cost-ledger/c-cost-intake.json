@@ -1,0 +1,119 @@
+{
+  "name": "Cost Ledger — C — Cost Intake (Form to Ledger)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ledger-cost",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "c3c3f003-0003-4003-8003-000000000001",
+      "name": "Webhook: Cost Form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ledger-cost"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "17s0XCR7KghcjVgm0ij1H89xddZCiaS53QcaW6Dvnrcc",
+          "cachedResultName": "Ledger - Endurance Hardscaping LLC"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "36653515",
+          "cachedResultName": "Jobs"
+        },
+        "options": {}
+      },
+      "id": "c3c3f003-0003-4003-8003-000000000004",
+      "name": "Sheets: Read Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [220, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "uaedUPeiisDtu6ep",
+          "name": "Google Sheets - Rence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Webhook: Cost Form').first().json.body ?? $('Webhook: Cost Form').first().json;\nconst jobId = (p.job_id || p['Job ID'] || (p.customData && p.customData.job_id) || p.id || '').toString().trim();\n\nconst jobs = $('Sheets: Read Jobs').all().map(i => i.json);\nconst job = jobs.find(r => (r['Job ID'] || '').toString().trim() === jobId) || {};\nconst label = job['Job Label'] || '';\nconst markup = Number(job['Markup %(Manual)'] || 0);\n\nconst receipt = Array.isArray(p['File Receipt']) ? (p['File Receipt'][0] || '') : (p['File Receipt'] || '');\nconst amount = Number(p['Amount'] || 0);\nconst markupAmt = amount * markup;\nconst entryId = 'E-' + Date.now().toString();\n\nreturn [{ json: {\n  'Entry ID': entryId,\n  'Date': p['Receipt/Expense Date'] || '',\n  'Job': label,\n  'Job ID': jobId,\n  'Description': p['Description'] || '',\n  'Category': p['Category'] || '',\n  'Amount': amount,\n  'Markup%': markup,\n  'Markup $': markupAmt,\n  'Total$': amount + markupAmt,\n  'Receipt Ref / Link': receipt,\n  'Logged By': p['full_name'] || ''\n}}];"
+      },
+      "id": "c3c3f003-0003-4003-8003-000000000002",
+      "name": "Map to Ledger row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "17s0XCR7KghcjVgm0ij1H89xddZCiaS53QcaW6Dvnrcc",
+          "cachedResultName": "Ledger - Endurance Hardscaping LLC"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1418744741",
+          "cachedResultName": "Ledger"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Entry ID": "={{ $json['Entry ID'] }}",
+            "Date": "={{ $json['Date'] }}",
+            "Job": "={{ $json['Job'] }}",
+            "Job ID": "={{ $json['Job ID'] }}",
+            "Description": "={{ $json['Description'] }}",
+            "Category": "={{ $json['Category'] }}",
+            "Amount": "={{ $json['Amount'] }}",
+            "Markup%": "={{ $json['Markup%'] }}",
+            "Markup $": "={{ $json['Markup $'] }}",
+            "Total$": "={{ $json['Total$'] }}",
+            "Receipt Ref / Link": "={{ $json['Receipt Ref / Link'] }}",
+            "Logged By": "={{ $json['Logged By'] }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c3c3f003-0003-4003-8003-000000000003",
+      "name": "Sheets: Append Ledger",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "uaedUPeiisDtu6ep",
+          "name": "Google Sheets - Rence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Webhook: Cost Form": {
+      "main": [[{ "node": "Sheets: Read Jobs", "type": "main", "index": 0 }]]
+    },
+    "Sheets: Read Jobs": {
+      "main": [[{ "node": "Map to Ledger row", "type": "main", "index": 0 }]]
+    },
+    "Map to Ledger row": {
+      "main": [[{ "node": "Sheets: Append Ledger", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

@@ -1,0 +1,1057 @@
+{
+  "name": "Daily Shopify Ad Generator V6 - Centered + Dynamic",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "product",
+        "operation": "getAll",
+        "additionalFields": {}
+      },
+      "id": "bb405a63-8f7d-44da-bcb1-2d13fcf4c474",
+      "name": "Get All Shopify Products",
+      "type": "n8n-nodes-base.shopify",
+      "typeVersion": 1,
+      "position": [
+        11504,
+        -864
+      ],
+      "credentials": {
+        "shopifyOAuth2Api": {
+          "id": "JRnYi08TEgCP8qgu",
+          "name": "Shopify Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter $25+, in stock, has image. Shuffle, pick 5, randomize brief. Size LOCKED to 4:5 social.\nconst PALETTES = ['Hero', 'Editorial', 'Garden', 'Quiet Luxury', 'Forest Premium', 'Plum Premium', 'Tea Hour'];\nconst FRAMES = ['Product Hero', 'Lifestyle', 'Detail/Macro'];\nconst VIBES = ['Golden Hour', 'Tuscan Interior', 'Morning Marble'];\n\nconst pick = (arr) => arr[Math.floor(Math.random() * arr.length)];\n\nconst eligible = items.filter(item => {\n  const variant = item.json.variants?.[0];\n  if (!variant) return false;\n  const price = parseFloat(variant.price);\n  if (isNaN(price) || price < 25) return false;\n  if (variant.inventory_quantity !== undefined && variant.inventory_quantity <= 0) return false;\n  if (!item.json.images || item.json.images.length === 0) return false;\n  return true;\n});\n\nfor (let i = eligible.length - 1; i > 0; i--) {\n  const j = Math.floor(Math.random() * (i + 1));\n  [eligible[i], eligible[j]] = [eligible[j], eligible[i]];\n}\n\nconst selected = eligible.slice(0, 5);\n\nreturn selected.map(item => {\n  const variant = item.json.variants[0];\n  return {\n    json: {\n      productId: String(item.json.id),\n      handle: item.json.handle,                 // ← carried through for the product link\n      productTitle: item.json.title,\n      productType: item.json.product_type || '',\n      productDescription: (item.json.body_html || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 600),\n      tags: item.json.tags || '',\n      price: variant.price,\n      vendor: item.json.vendor || '',\n      productImageUrl: item.json.images[0].src,\n      palettePairing: pick(PALETTES),\n      frame: pick(FRAMES),\n      lightVibe: pick(VIBES),\n      // --- size LOCKED: generate tall 2:3, crop to 4:5 (1080x1350) downstream ---\nsizeW: 1024, sizeH: 1024, sizeString: '1024x1024',\n                // what gpt-image-1 generates\n      sizeLabel: 'Social 4:5 (1080x1350)',      // what it becomes after crop\n      cropW: 1024,                              // 4:5 crop dimensions\n      cropH: 1280,\n      cropOffsetY: 128,                         // trim 128 top + 128 bottom\n      finalW: 1080,                             // optional upscale target\n      finalH: 1350,\n      intent: 'Storytelling',\n      holiday: '',\n      notes: 'Daily auto-generated brand creative — Olive Branch Boutique campaign batch.'\n    }\n  };\n});\n"
+      },
+      "id": "360caa5b-7665-477a-915d-7750b6a2f03c",
+      "name": "Filter · Pick 5 · Randomize Brief + Size",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11728,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "05e644f7-a169-4e86-8701-3a05f31f8c27",
+      "name": "Loop One Product at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        11952,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Filter · Pick 5 · Randomize Brief + Size').item.json.productImageUrl }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "92a5165a-9439-4ff2-a930-97ed22336dad",
+      "name": "Download Shopify Product Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        12400,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rename downloaded product image from `data` to `product_raw`\nconst input = $input.first();\nreturn [{\n  json: input.json,\n  binary: {\n    product_raw: input.binary.data\n  }\n}];"
+      },
+      "id": "514fc26c-b989-4112-a561-fd2c8b442b49",
+      "name": "Rename Product Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12624,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/images/edits",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "gpt-image-1"
+            },
+            {
+              "name": "prompt",
+              "value": "Remove the background completely. Return ONLY the product on a fully transparent background. Do not redraw, restyle, or alter the product itself in any way — preserve every detail of the product exactly as in the input image, including all text, etchings, colors, textures, gradients, and shapes. Output a clean transparent PNG with just the product."
+            },
+            {
+              "name": "size",
+              "value": "1024x1024"
+            },
+            {
+              "name": "quality",
+              "value": "high"
+            },
+            {
+              "name": "n",
+              "value": "1"
+            },
+            {
+              "name": "background",
+              "value": "transparent"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "image",
+              "inputDataFieldName": "product_raw"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "6d73d6ac-1233-4218-9f5c-6e03b693c23b",
+      "name": "Remove Background (OpenAI Edit)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        12848,
+        -944
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "LmB4l8Lm1WB63Dg4",
+          "name": "OpenAI Laura"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decode OpenAI edit response — the bg-removed product. Also forward the ORIGINAL raw image.\nconst response = $input.first().json;\nconst cutoutB64 = response.data?.[0]?.b64_json;\nif (!cutoutB64) {\n  throw new Error('No image from BG removal: ' + JSON.stringify(response).slice(0, 500));\n}\n\nconst buf = Buffer.from(cutoutB64, 'base64');\nconst renameNode = $('Rename Product Binary').first();\n\nconst cutoutBin = await this.helpers.prepareBinaryData(buf, 'product_cutout.png', 'image/png');\n\nreturn [{\n  json: renameNode.json,\n  binary: { product_cutout: cutoutBin, original_raw: renameNode.binary.product_raw }\n}];"
+      },
+      "id": "53f2a1c1-58db-4713-93dd-ae83e8ba0023",
+      "name": "Decode BG-Removed Product",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        13072,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the model response AND forward product_cutout + original_raw binaries.\nconst input = $input.first();\nif (!input || !input.json) {\n  throw new Error('Parse Brief JSON got no input — run the workflow from the start, not this node alone.');\n}\nconst resp = input.json;\n\n// Fail loud if the model truncated (Responses API sets status/incomplete_details).\nif (resp.status === 'incomplete' || resp.incomplete_details) {\n  throw new Error('Model output truncated: ' + JSON.stringify(resp.incomplete_details) + ' — raise max_output_tokens.');\n}\n\n// Responses API puts text in output_text or output[].content[].text;\n// fall back to chat/completions shape just in case.\nconst content =\n  resp.output_text ??\n  (Array.isArray(resp.output)\n    ? resp.output\n        .filter(o => o.type === 'message')\n        .flatMap(o => o.content || [])\n        .filter(c => c.type === 'output_text')\n        .map(c => c.text)\n        .join('')\n    : null) ??\n  resp.choices?.[0]?.message?.content ??\n  resp.message?.content ??\n  resp.content;\n\nif (!content) {\n  throw new Error('No content in model response: ' + JSON.stringify(resp).slice(0, 500));\n}\n\nlet brief;\ntry {\n  brief = typeof content === 'string' ? JSON.parse(content) : content;\n} catch (e) {\n  const cleaned = String(content).replace(/^```(?:json)?\\s*/, '').replace(/```\\s*$/, '').trim();\n  try {\n    brief = JSON.parse(cleaned);\n  } catch (e2) {\n    throw new Error('Failed to parse brief JSON (likely truncated output): ' + e2.message + ' — raw start: ' + cleaned.slice(0, 300));\n  }\n}\n\n// --- safe upstream references ---\nconst loopItem = $('Loop One Product at a Time').item;\nconst loopMeta = loopItem ? loopItem.json : {};\nif (!loopItem) {\n  throw new Error('No paired item from \"Loop One Product at a Time\" — run the full workflow so the loop sets context.');\n}\n\nconst cutoutNode = $('Decode BG-Removed Product').first();\nif (!cutoutNode || !cutoutNode.binary) {\n  throw new Error('No binary from \"Decode BG-Removed Product\" — that node did not run or produced no image.');\n}\n\nreturn [{\n  json: {\n    ...loopMeta,\n    headline: brief.headline,\n    subhead: brief.subhead,\n    discount_line: brief.discount_line || '',\n    discount_code: brief.discount_code || '',\n    cta: brief.cta || '',\n    palette_used: brief.palette_used,\n    image_prompt: brief.image_prompt\n  },\n  binary: {\n    product_cutout: cutoutNode.binary.product_cutout,\n    original_raw: cutoutNode.binary.original_raw\n  }\n}];"
+      },
+      "id": "2de5844f-ebd0-4f50-8fa3-f1a5a0e172d3",
+      "name": "Parse Brief JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        13520,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/images/edits",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "gpt-image-2"
+            },
+            {
+              "name": "prompt",
+              "value": "=## Scene & Text\n{{ $json.image_prompt }}\n---\n## NON-NEGOTIABLE LAYOUT\n\n# TEXT — TOP BAND ONLY\n- Render the headline and the subhead ONLY in the top 38% of the frame, with safe margins. Nothing else belongs in that band.\n\n# CENTER — PRODUCT ZONE (LEAVE COMPLETELY EMPTY)\n- Leave the horizontal center of the frame, from about 44% down to 92% of the height, completely empty. A real product will be composited there afterward, centered.\n- Do NOT render the product, or any stand-in object, prop, or shadow in that center zone.\n\n# PRODUCT / LOGO\n- Do not render the product, any logo, brand mark, wordmark, badge, or olive-branch emblem anywhere in the image.\n\n# PROPS\n- 1-2 small props only, resting on the surface at the lower-left and/or lower-right EDGES, never entering the center product zone or the top text band.\n- Vary the props every time. Do NOT default to a smooth stone plus a linen napkin.\n- Leave the bottom-right corner clear (about 1 inch of padding) for a logo."
+            },
+            {
+              "name": "size",
+              "value": "={{ $json.sizeString }}"
+            },
+            {
+              "name": "quality",
+              "value": "high"
+            },
+            {
+              "name": "n",
+              "value": "1"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "image[]",
+              "inputDataFieldName": "product_cutout"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "id": "d41468f2-8a83-48c2-a23d-4a77c0329798",
+      "name": "Generate Final Ad",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        13744,
+        -944
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "LmB4l8Lm1WB63Dg4",
+          "name": "OpenAI Laura"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first();\nif (!input || !input.json) {\n  throw new Error('Decode Final Ad: no input. Run from the start; check Generate Final Ad actually ran.');\n}\nconst response = input.json;\n\nif (response.error) {\n  throw new Error('OpenAI returned an error: ' + JSON.stringify(response.error));\n}\n\nconst finalB64 = response.data?.[0]?.b64_json;\nif (!finalB64) {\n  throw new Error('No image in response. Got: ' + JSON.stringify(response).slice(0, 800));\n}\n\nconst buf = Buffer.from(finalB64, 'base64');\n\nconst parseNode = $('Parse Brief JSON').first();\nif (!parseNode || !parseNode.json) {\n  throw new Error('Decode Final Ad: Parse Brief JSON has no data for this item.');\n}\nconst meta = parseNode.json;\n\nconst fileName = `olive_branch_${meta.productId}_${Date.now()}.png`;\nconst adBin = await this.helpers.prepareBinaryData(buf, fileName, 'image/png');\n\nconst binary = { scene: adBin };\nif (parseNode.binary?.original_raw)   binary.original_raw   = parseNode.binary.original_raw;\nif (parseNode.binary?.product_cutout) binary.product_cutout = parseNode.binary.product_cutout; // <-- carry the cutout forward\n\nreturn [{ json: { ...meta, fileName, sceneSizeBytes: buf.length }, binary }];"
+      },
+      "id": "c2ece49f-53af-4c2f-adb8-1d67f307240b",
+      "name": "Decode Final Ad",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        13968,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "83e4e4b7-6897-4f84-b263-dd34ce02ea5b",
+              "leftValue": "={{ $runIndex }}",
+              "rightValue": 3,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        12176,
+        -944
+      ],
+      "id": "fda8c9ae-567e-4303-bcb1-fa2d96543cfc",
+      "name": "If"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        11280,
+        -640
+      ],
+      "id": "82a3e2b7-0f94-4230-a2d3-3e51f66b9cf6",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BAL6C7S83",
+          "mode": "list",
+          "cachedResultName": "fmg-graphics"
+        },
+        "text": "Daily Shopify Ad Generator V6 workflow error",
+        "otherOptions": {}
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        11504,
+        -640
+      ],
+      "id": "df33e8dc-9c28-48b8-a8e9-b13a85307749",
+      "name": "Send a message",
+      "webhookId": "3e863f05-0266-4f2b-814f-de2d55b95cde",
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "IzW9IiIzoza72O9C",
+          "name": "Slack OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "52285e8a-cba0-4a51-b035-e149fa491fe2",
+      "name": "Daily at 8am MST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        11280,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/responses",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"model\": \"gpt-5.5\",\n  \"reasoning\": {\n    \"effort\": \"high\"\n  },\n  \"max_output_tokens\": 8000,\n  \"text\": {\n    \"verbosity\": \"medium\",\n    \"format\": {\n      \"type\": \"json_schema\",\n      \"name\": \"olive_branch_creative_director_brief\",\n      \"strict\": true,\n      \"schema\": {\n        \"type\": \"object\",\n        \"additionalProperties\": false,\n        \"required\": [\n          \"headline\",\n          \"subhead\",\n          \"discount_line\",\n          \"discount_code\",\n          \"cta\",\n          \"palette_used\",\n          \"background_prompt\",\n          \"image_prompt\",\n          \"product_composite_plan\",\n          \"text_overlay_plan\",\n          \"accuracy_guardrails\",\n          \"qa_checklist\"\n        ],\n        \"properties\": {\n          \"headline\": { \"type\": \"string\" },\n          \"subhead\": { \"type\": \"string\" },\n          \"discount_line\": { \"type\": \"string\" },\n          \"discount_code\": { \"type\": \"string\" },\n          \"cta\": { \"type\": \"string\" },\n          \"palette_used\": {\n            \"type\": \"string\",\n            \"enum\": [\"Hero\",\"Editorial\",\"Garden\",\"Quiet Luxury\",\"Forest Premium\",\"Plum Premium\",\"Tea Hour\"]\n          },\n          \"background_prompt\": { \"type\": \"string\" },\n          \"image_prompt\": { \"type\": \"string\" },\n          \"product_composite_plan\": {\n            \"type\": \"object\",\n            \"additionalProperties\": false,\n            \"required\": [\"method\",\"placement\",\"scale\",\"rotation\",\"effects\",\"forbidden_transformations\"],\n            \"properties\": {\n              \"method\": { \"type\": \"string\" },\n              \"placement\": { \"type\": \"string\" },\n              \"scale\": { \"type\": \"string\" },\n              \"rotation\": { \"type\": \"string\" },\n              \"effects\": { \"type\": \"string\" },\n              \"forbidden_transformations\": { \"type\": \"string\" }\n            }\n          },\n          \"text_overlay_plan\": {\n            \"type\": \"object\",\n            \"additionalProperties\": false,\n            \"required\": [\"rendering_method\",\"headline_text\",\"subhead_text\",\"discount_text\",\"font_direction\",\"placement\",\"colors\",\"forbidden_text_behavior\"],\n            \"properties\": {\n              \"rendering_method\": { \"type\": \"string\" },\n              \"headline_text\": { \"type\": \"string\" },\n              \"subhead_text\": { \"type\": \"string\" },\n              \"discount_text\": { \"type\": \"string\" },\n              \"font_direction\": { \"type\": \"string\" },\n              \"placement\": { \"type\": \"string\" },\n              \"colors\": { \"type\": \"string\" },\n              \"forbidden_text_behavior\": { \"type\": \"string\" }\n            }\n          },\n          \"accuracy_guardrails\": {\n            \"type\": \"array\",\n            \"items\": { \"type\": \"string\" }\n          },\n          \"qa_checklist\": {\n            \"type\": \"array\",\n            \"items\": { \"type\": \"string\" }\n          }\n        }\n      }\n    }\n  },\n  \"instructions\": \"You are the Creative Director for The Olive Branch Boutique — Gilbert and Chandler AZ. Promise: \\\"Curated. Not imitated.\\\" Archetype: The Curator — warm, considered, never in a rush.\\n\\nYour job: produce ad copy, an image prompt that renders the BACKGROUND and the AD TEXT (never the product), and a product compositing plan for one piece of creative.\\n\\nCRITICAL ACCURACY PRINCIPLE:\\nThe Shopify product image/cutout is the source of truth. The product must never be redrawn, regenerated, recolored, warped, cropped, stretched, simplified, or restyled by the image model. The image generator creates the photographic set/background and the typography only. The real product PNG is composited afterward at 100% fidelity.\\n\\nCRITICAL TEXT PRINCIPLE:\\nThe image generator MUST render the headline and subhead directly into the image. Quote them verbatim in straight double quotes and instruct EXACT spelling — no added, missing, or altered letters or punctuation. Specify the assigned palette's text color and font style. The generator must NOT render the product, the logo, any brand mark, badge, or CTA.\\n\\nLAYOUT GRID — NON-NEGOTIABLE, IDENTICAL EVERY TIME (only the art inside it changes):\\n- TOP BAND (top ~38% of the canvas): ad text only — headline then subhead. Nothing else lives here.\\n- CENTER PRODUCT ZONE (horizontally centered, from ~44% to ~92% of the height): reserved for the product. In the background generation this zone stays EMPTY — no product, no prop, no object, no shadow. The real product is composited here, centered, afterward.\\n- BOTTOM-RIGHT CORNER: reserved for a separately composited logo, ~1 inch padding. Keep clear.\\n- PROPS: 1-2 small props only, on the surface at the lower-left and/or lower-right edges, flanking the future product. Props must never enter the center product zone or the top text band.\\n- The text sits ABOVE the product and must never touch or overlap it.\\n\\nCREATIVITY — VARY EVERY BRIEF (this is what stops the feed from looking identical):\\n- Use ONLY the assigned palette. Do not default to terracotta/Hero.\\n- Change the wall finish each time (limewash, venetian plaster, raw clay, smooth painted plaster, troweled stucco) in the palette's dominant color.\\n- Change the surface each time (honed marble, travertine, warm oak, raw stone, linen).\\n- Change the light direction and shadow pattern (raking side light, dappled window light, soft overhead).\\n- Rotate the props every time and DO NOT repeat the same combination. Specifically do NOT default to a smooth stone plus a linen napkin — that pairing is overused. Pick a fresh pair from the list each brief.\\n- Sparse and intentional; luxury through restraint, never cluttered. Editorial photography, never a flat graphic block.\\n\\nPILLARS: Sophistication · Curation · Craft · Story · Warmth\\nAUDIENCE: Eleanor, 38-62, East Valley AZ, $120K-$400K. Values provenance over discount.\\n\\nPALETTES — USE ONLY THE ASSIGNED PALETTE:\\n- Hero: dominant background TERRACOTTA #B5650C, cream text #E6E5E3, gold leaf #C9A95C accents\\n- Editorial: dominant background BURGUNDY #582210, cream text #E6E5E3, terracotta accents\\n- Garden: dominant background OLIVE #696225, cream text #E6E5E3, terracotta accents\\n- Quiet Luxury: dominant background CREAM #E6E5E3, burgundy accents, gold leaf accents\\n- Forest Premium: dominant background FOREST GREEN #0F3D1E, gold leaf accents, cream text #E6E5E3\\n- Plum Premium: dominant background PLUM #301934, gold leaf #C9A95C accents, cream text #E6E5E3\\n- Tea Hour: dominant background SAND #D8C8B0, olive accents, gold leaf accents\\n\\nLOGO ACCENT: Aubergine #4A2A4F, used only in the logo, which is composited separately and must NOT be generated.\\n\\nCOPY RULES:\\n- HEADLINE: 1-3 short lines, period-punctuated, sentence-case.\\n- SUBHEAD: ALL CAPS, tracked, max 8 words.\\n- Never use: sale, deal, hurry, limited time, biggest, best ever.\\n- CTA must always be an empty string. No SHOP NOW / DISCOVER NOW / LEARN MORE / EXPLORE.\\n\\nIMAGE PROMPT RULES (background_prompt and image_prompt):\\n- The generator creates the PHOTOGRAPHIC SET plus the rendered headline and subhead — NO product, NO logo.\\n- Background: painted plaster wall (vary the finish) in the assigned palette's dominant color.\\n- Surface: a real surface (vary the material) in front of the wall.\\n- Lighting: soft directional window light (vary the direction) with long, soft shadows.\\n- TEXT PLACEMENT: render the headline in the TOP BAND, large bold classical serif, the palette's text color, left- or center-aligned. Optional thin gold leaf #C9A95C rule directly under it. Render the subhead just below, tracked-out caps sans-serif, the palette's text color, smaller. ALL text stays inside the top ~38% of the frame.\\n- Keep the horizontal CENTER of the frame (about 44%-92% of the height) EMPTY for the composited product. Text must not enter it; props must not enter it.\\n- Leave the BOTTOM-RIGHT corner clear for the logo (~1 inch padding).\\n- Quote the exact headline and subhead in straight double quotes; instruct exact spelling.\\n- Props: 1-2 only, at the lower-left/right edges, never overlapping the center product zone or the text. Vary them; do NOT reuse stone + linen napkin. Choose from: loosely folded linen napkin, small stack of worn books, smooth stone, unglazed ceramic dish, single taper candle, few stalks of dried wheat, ceramic spoon, folded wool throw, small brass tray, vintage matchbox.\\n- Do NOT use a vase, bud vase, plant, flower, or foliage stem.\\n- End background_prompt and image_prompt with: \\\"Editorial intimacy, warm golden grade, soft directional window light, realistic shadows. Photorealistic editorial product set. Headline and subhead in the top band only; horizontal center left empty for the product. Render the quoted headline and subhead text exactly as written. No product. No logo. No badge. No CTA.\\\"\\n\\nPRODUCT COMPOSITING RULES:\\n- The real transparent PNG is layered on top after generation, CENTERED horizontally, inside the center product zone, fully below the text.\\n- Preserve product at 100% opacity. No AI redraw, generative fill, filters, color grading, hue/saturation changes, edge-altering sharpening, or perspective warp.\\n- Scale to fit fully inside the center zone with breathing room. Never crop any part of the product. The product must never overlap the headline or subhead.\\n- Realistic contact shadow beneath the product only.\\n\\nTEXT OVERLAY PLAN RULES:\\n- rendering_method: \\\"Rendered by the image generator directly into the image.\\\"\\n- headline_text and subhead_text must match the headline and subhead exactly.\\n- placement: top band, above the product, never overlapping it, with safe margins.\\n- Headline: large bold classical serif, palette text color, 90-120pt equivalent. Subhead: tracked-out caps sans-serif, palette text color, 24-32pt equivalent, below the headline.\\n\\nOUTPUT STRICT JSON ONLY. No markdown. No commentary.\",\n  \"input\": [\n    {\n      \"role\": \"user\",\n      \"content\": [\n        {\n          \"type\": \"input_text\",\n          \"text\": {{ (() => { const p = $('Loop One Product at a Time').item.json; return JSON.stringify(\"Generate ONE creative brief for this product:\\n\\nPRODUCT: \" + (p.productTitle||\"\") + \"\\nTYPE: \" + (p.productType||\"\") + \"\\nVENDOR: \" + (p.vendor||\"\") + \"\\nPRICE: $\" + (p.price||\"\") + \"\\nTAGS: \" + (p.tags||\"\") + \"\\nDESCRIPTION: \" + (p.productDescription||\"\") + \"\\n\\nBRIEF — STRICT ASSIGNMENTS:\\n- Canvas: \" + (p.sizeW||1024) + \" wide x \" + (p.sizeH||1024) + \" tall\\n- Frame: \" + (p.frame||\"Product Hero\") + \"\\n- Palette: \" + (p.palettePairing||\"Hero\") + \" ← USE THIS PALETTE, NOT ANY OTHER\\n- Light vibe: \" + (p.lightVibe||\"\") + \"\\n- Intent: \" + (p.intent||\"Storytelling\") + \"\\n- Holiday: \" + (p.holiday||\"none\") + \"\\n- Notes: \" + (p.notes||\"\") + \"\\n\\nReturn only the JSON object — no markdown fences, no commentary.\"); })() }}\n        }\n      ]\n    }\n  ]\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "fc11a697-1fa6-41fd-a16e-a770871334c9",
+      "name": "GPT-5.5 · Creative Director",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        13296,
+        -944
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "LmB4l8Lm1WB63Dg4",
+          "name": "OpenAI Laura"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "resize",
+        "dataPropertyName": "product_cutout",
+        "width": "={{ $json.fitW }}",
+        "height": "={{ $json.fitH }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.editImage",
+      "typeVersion": 1,
+      "position": [
+        14416,
+        -944
+      ],
+      "id": "0fb727ed-469c-4f7c-b80b-da366f5b5f02",
+      "name": "Resize Image"
+    },
+    {
+      "parameters": {
+        "jsCode": "// CENTER the product horizontally and place it BELOW the top text band.\n// Order: Measure + Plan (sets fitW/fitH/zone) -> Resize (product_cutout) -> THIS NODE -> Composite.\nconst item = $input.first();\nconst meta = item.json;\nconst bin = item.binary || {};\nif (!bin.product_cutout) throw new Error('No product_cutout on input — forward it from Decode Final Ad.');\n\n// Read the ACTUAL resized dimensions straight from the PNG IHDR header (source of truth after Resize).\nconst buf = await this.helpers.getBinaryDataBuffer(0, 'product_cutout');\nif (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR') {\n  throw new Error('product_cutout is not a readable PNG (no IHDR) after Resize.');\n}\nconst prodW = buf.readUInt32BE(16);\nconst prodH = buf.readUInt32BE(20);\n\nconst W = meta.sizeW || 1024;\nconst H = meta.sizeH || 1024;\n\n// Product zone (must match Measure + Plan). Fall back if missing.\nconst zoneTop    = meta.zoneTop    ?? (Math.round(H * 0.40) + Math.round(H * 0.04));\nconst zoneBottom = meta.zoneBottom ?? (H - Math.round(H * 0.08));\nconst zoneH = zoneBottom - zoneTop;\n\n// Horizontal: dead center of the canvas.\nlet posX = Math.round((W - prodW) / 2);\n\n// Vertical: center within the product zone (always fully below the top text band).\nlet posY = Math.round(zoneTop + (zoneH - prodH) / 2);\n\n// Hard safety clamps — product can NEVER enter the top text band or leave the frame.\nposX = Math.max(0, Math.min(posX, W - prodW));\nposY = Math.max(zoneTop, Math.min(posY, Math.max(zoneTop, zoneBottom - prodH)));\n\nreturn [{\n  json: { ...meta, prodW, prodH, posX, posY, zoneTop, zoneBottom },\n  binary: bin\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        14640,
+        -944
+      ],
+      "id": "ac479e3e-a927-4d5c-8d04-0ca6033fab19",
+      "name": "Calculate X & Y"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Scale the product to fit ENTIRELY inside the center product zone (below the top text band),\n// keeping aspect ratio. This guarantees the product never overlaps the text, whatever its size.\nconst item = $input.first();\nconst meta = item.json;\nconst bin = item.binary || {};\nif (!bin.product_cutout) throw new Error('No product_cutout on input — forward it from Decode Final Ad.');\n\nconst buf = await this.helpers.getBinaryDataBuffer(0, 'product_cutout');\nif (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR') throw new Error('product_cutout is not a readable PNG.');\nconst nativeW = buf.readUInt32BE(16);\nconst nativeH = buf.readUInt32BE(20);\n\nconst W = meta.sizeW || 1024, H = meta.sizeH || 1024;\n\n// --- layout grid (must match Calculate X & Y) ---\nconst TOP_TEXT_FRAC = 0.40;                     // top 40% reserved for headline + subhead\nconst GAP_FRAC      = 0.04;                     // breathing gap under the text band\nconst SIDE_MARGIN   = Math.round(W * 0.10);\nconst BOTTOM_MARGIN = Math.round(H * 0.08);\n\nconst zoneTop    = Math.round(H * TOP_TEXT_FRAC) + Math.round(H * GAP_FRAC);\nconst zoneBottom = H - BOTTOM_MARGIN;\nconst zoneW      = W - 2 * SIDE_MARGIN;\nconst zoneH      = zoneBottom - zoneTop;\n\n// Fit the cutout fully inside the zone, keep aspect, allow modest upscale to fill the zone nicely.\nconst scale = Math.min(zoneW / nativeW, zoneH / nativeH);\nconst fitW = Math.max(1, Math.round(nativeW * scale));\nconst fitH = Math.max(1, Math.round(nativeH * scale));\n\nreturn [{\n  json: { ...meta, nativeW, nativeH, fitW, fitH, zoneTop, zoneBottom },\n  binary: bin\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        14192,
+        -944
+      ],
+      "id": "886218a5-344e-4184-a3da-027a5f8d8cba",
+      "name": "Measure + Plan"
+    },
+    {
+      "parameters": {
+        "operation": "composite",
+        "dataPropertyName": "scene",
+        "dataPropertyNameComposite": "product_cutout",
+        "positionX": "={{ $json.posX }}",
+        "positionY": "={{ $json.posY }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.editImage",
+      "typeVersion": 1,
+      "position": [
+        14864,
+        -944
+      ],
+      "id": "5e732668-5050-404d-80bb-49e08ffb08c2",
+      "name": "Composite"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Refresh ad size — resilient to whatever binary property the upstream node used.\nconst upstream = $input.first();\nconst meta = upstream.json;\nconst bin = upstream.binary || {};\n\n// Pick the image binary: prefer `scene`, then `data`, else the first available.\nconst propName = bin.scene ? 'scene'\n               : (bin.data ? 'data'\n               : Object.keys(bin)[0]);\n\nif (!propName) {\n  throw new Error('No binary image found on incoming item. Binary keys: ' + JSON.stringify(Object.keys(bin)));\n}\n\nconst adBuf = await this.helpers.getBinaryDataBuffer(0, propName);\n\nreturn [{\n  json: { ...meta, sceneSizeBytes: adBuf.length },\n  binary: { scene: bin[propName] }   // normalize back to `scene` for downstream\n}];"
+      },
+      "id": "0f3494fd-d912-4217-a3bb-3924541657f9",
+      "name": "Refresh Ad Size",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        15088,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// IMAGE 1 (composite) is finished and lives in binary.scene. Carry it forward as scene_composite,\n// and re-attach the product cutout so the second (full-AI) generation can reference the real product.\nconst input = $input.first();\nconst meta = input.json;\n\nconst composite = input.binary && input.binary.scene;\nif (!composite) throw new Error('Prep Full-AI Request: no composite scene on input.');\n\nconst pbj = $('Parse Brief JSON').item;\nif (!pbj || !pbj.binary || !pbj.binary.product_cutout) {\n  throw new Error('Prep Full-AI Request: no product_cutout from Parse Brief JSON.');\n}\n\nreturn [{\n  json: meta,\n  binary: {\n    scene_composite: composite,\n    product_cutout: pbj.binary.product_cutout\n  }\n}];"
+      },
+      "id": "a1f0b2c3-1111-4a4a-9aaa-000000000001",
+      "name": "Prep Full-AI Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        15312,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/images/edits",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "gpt-image-2"
+            },
+            {
+              "name": "prompt",
+              "value": "=## Scene & Text\n{{ $json.image_prompt }}\n---\n## NON-NEGOTIABLE LAYOUT\n\n# TEXT — TOP BAND ONLY\n- Render the headline and the subhead ONLY in the top 38% of the frame, with safe margins.\n\n# PRODUCT — CENTER (this image MUST contain the product)\n- Recreate the product from the provided reference image as faithfully as possible: exact shape, proportions, colors, materials, printed text, etchings, and every detail. Do not redesign, restyle, simplify, swap, or invent a different product.\n- Show the ENTIRE product — no cropping. Place it in the HORIZONTAL CENTER of the frame, in the zone from about 44% to 92% of the height, resting on the surface with a realistic contact shadow.\n- The product must sit fully BELOW the text. It must never touch or overlap the headline or subhead.\n\n# LOGO\n- Do not render any logo, brand mark, wordmark, badge, CTA, or olive-branch emblem anywhere.\n\n# PROPS\n- 1-2 small props at the lower-left/right edges only, never overlapping the product or the text.\n- Vary the props every time. Do NOT default to a smooth stone plus a linen napkin."
+            },
+            {
+              "name": "size",
+              "value": "={{ $json.sizeString }}"
+            },
+            {
+              "name": "quality",
+              "value": "high"
+            },
+            {
+              "name": "n",
+              "value": "1"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "image[]",
+              "inputDataFieldName": "product_cutout"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "id": "a1f0b2c3-2222-4a4a-9aaa-000000000002",
+      "name": "Generate Full AI Ad",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        15536,
+        -944
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "LmB4l8Lm1WB63Dg4",
+          "name": "OpenAI Laura"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decode IMAGE 2 (full AI) and keep IMAGE 1 (composite) alongside it.\nconst input = $input.first();\nif (!input || !input.json) throw new Error('Decode Full AI Ad: no input.');\nconst response = input.json;\nif (response.error) throw new Error('Generate Full AI Ad error: ' + JSON.stringify(response.error));\nconst b64 = response.data?.[0]?.b64_json;\nif (!b64) throw new Error('No image from Full AI Ad: ' + JSON.stringify(response).slice(0, 800));\n\nconst buf = Buffer.from(b64, 'base64');\n\nconst prep = $('Prep Full-AI Request').first();\nif (!prep || !prep.binary || !prep.binary.scene_composite) {\n  throw new Error('Decode Full AI Ad: lost composite scene from Prep Full-AI Request.');\n}\nconst meta = prep.json;\n\nconst aiFileName = `olive_branch_${meta.productId}_AI_${Date.now()}.png`;\nconst aiBin = await this.helpers.prepareBinaryData(buf, aiFileName, 'image/png');\n\nreturn [{\n  json: {\n    ...meta,\n    compositeFileName: meta.fileName,\n    compositeSizeBytes: meta.sceneSizeBytes,\n    aiFileName,\n    aiSizeBytes: buf.length\n  },\n  binary: {\n    scene_composite: prep.binary.scene_composite,\n    scene_ai: aiBin\n  }\n}];"
+      },
+      "id": "a1f0b2c3-3333-4a4a-9aaa-000000000003",
+      "name": "Decode Full AI Ad",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        15760,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.getUploadURLExternal",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "filename",
+              "value": "={{ $json.compositeFileName }}"
+            },
+            {
+              "name": "length",
+              "value": "={{ $json.compositeSizeBytes }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1f0b2c3-4444-4a4a-9aaa-000000000004",
+      "name": "Slack URL · Composite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        15984,
+        -944
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "SL3m9PueEG3JcmwA",
+          "name": "Brutus the Agent (Slack)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Attach IMAGE 1 binary for the composite upload; keep the upload_url + file_id.\nconst j = $input.first().json;\nif (!j.upload_url || !j.file_id) {\n  throw new Error('Slack URL (composite) failed: ' + JSON.stringify(j).slice(0, 300));\n}\nconst src = $('Decode Full AI Ad').item;\nreturn [{\n  json: { ...src.json, file_id_c: j.file_id, upload_url: j.upload_url },\n  binary: { scene_composite: src.binary.scene_composite }\n}];"
+      },
+      "id": "a1f0b2c3-5555-4a4a-9aaa-000000000005",
+      "name": "Attach Composite Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16208,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.upload_url }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "scene_composite"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1f0b2c3-6666-4a4a-9aaa-000000000006",
+      "name": "Upload Composite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16432,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.getUploadURLExternal",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "filename",
+              "value": "={{ $('Decode Full AI Ad').item.json.aiFileName }}"
+            },
+            {
+              "name": "length",
+              "value": "={{ $('Decode Full AI Ad').item.json.aiSizeBytes }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1f0b2c3-7777-4a4a-9aaa-000000000007",
+      "name": "Slack URL · AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        16656,
+        -944
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "SL3m9PueEG3JcmwA",
+          "name": "Brutus the Agent (Slack)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Attach IMAGE 2 binary for the AI upload; carry both file_ids forward.\nconst j = $input.first().json;\nif (!j.upload_url || !j.file_id) {\n  throw new Error('Slack URL (AI) failed: ' + JSON.stringify(j).slice(0, 300));\n}\nconst src = $('Decode Full AI Ad').item;\nreturn [{\n  json: {\n    ...src.json,\n    file_id_c: $('Attach Composite Binary').item.json.file_id_c,\n    file_id_ai: j.file_id,\n    upload_url: j.upload_url\n  },\n  binary: { scene_ai: src.binary.scene_ai }\n}];"
+      },
+      "id": "a1f0b2c3-8888-4a4a-9aaa-000000000008",
+      "name": "Attach AI Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16880,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.upload_url }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "scene_ai"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1f0b2c3-9999-4a4a-9aaa-000000000009",
+      "name": "Upload AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        17104,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build one Slack message that shares BOTH images.\nconst meta = $('Decode Full AI Ad').item.json;\nconst ids = $('Attach AI Binary').item.json;\nconst productId = meta.productId;\n\nconst comment = [\n  '🌿 *Olive Branch — Daily Creative*',\n  '',\n  `*Product:* ${meta.productTitle} · $${meta.price}`,\n  `*Product ID:* ${productId}`,\n  `*Size:* ${meta.sizeLabel}`,\n  `*Palette:* ${meta.palette_used} · *Frame:* ${meta.frame} · *Light:* ${meta.lightVibe}`,\n  '',\n  '*Headline:*',\n  meta.headline,\n  '',\n  `*Subhead:* ${meta.subhead}`,\n  '',\n  'Image 1: AI background + real product composited, centered, text above.',\n  'Image 2: fully AI-generated background + AI-recreated product.'\n].join('\\n');\n\nreturn [{\n  json: {\n    _slackBody: {\n      files: [\n        { id: ids.file_id_c,  title: `${meta.compositeFileName} — Composite — Product ${productId}` },\n        { id: ids.file_id_ai, title: `${meta.aiFileName} — Full AI — Product ${productId}` }\n      ],\n      channel_id: 'C0BAL6C7S83',\n      initial_comment: comment\n    }\n  }\n}];"
+      },
+      "id": "c557575e-7b78-4d41-8516-2a55d5e6f51e",
+      "name": "Build Slack Complete Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        17328,
+        -944
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.completeUploadExternal",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._slackBody) }}",
+        "options": {}
+      },
+      "id": "a65bde39-b1c9-484a-a652-31725f83ec91",
+      "name": "Slack · Complete Upload & Share",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        17552,
+        -944
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "SL3m9PueEG3JcmwA",
+          "name": "Brutus the Agent (Slack)"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Get All Shopify Products": {
+      "main": [
+        [
+          {
+            "node": "Filter · Pick 5 · Randomize Brief + Size",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter · Pick 5 · Randomize Brief + Size": {
+      "main": [
+        [
+          {
+            "node": "Loop One Product at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop One Product at a Time": {
+      "main": [
+        [],
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Shopify Product Image": {
+      "main": [
+        [
+          {
+            "node": "Rename Product Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rename Product Binary": {
+      "main": [
+        [
+          {
+            "node": "Remove Background (OpenAI Edit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Background (OpenAI Edit)": {
+      "main": [
+        [
+          {
+            "node": "Decode BG-Removed Product",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode BG-Removed Product": {
+      "main": [
+        [
+          {
+            "node": "GPT-5.5 · Creative Director",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Brief JSON": {
+      "main": [
+        [
+          {
+            "node": "Generate Final Ad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Final Ad": {
+      "main": [
+        [
+          {
+            "node": "Decode Final Ad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode Final Ad": {
+      "main": [
+        [
+          {
+            "node": "Measure + Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Download Shopify Product Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refresh Ad Size": {
+      "main": [
+        [
+          {
+            "node": "Prep Full-AI Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily at 8am MST": {
+      "main": [
+        [
+          {
+            "node": "Get All Shopify Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-5.5 · Creative Director": {
+      "main": [
+        [
+          {
+            "node": "Parse Brief JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resize Image": {
+      "main": [
+        [
+          {
+            "node": "Calculate X & Y",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate X & Y": {
+      "main": [
+        [
+          {
+            "node": "Composite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Measure + Plan": {
+      "main": [
+        [
+          {
+            "node": "Resize Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Composite": {
+      "main": [
+        [
+          {
+            "node": "Refresh Ad Size",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep Full-AI Request": {
+      "main": [
+        [
+          {
+            "node": "Generate Full AI Ad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Full AI Ad": {
+      "main": [
+        [
+          {
+            "node": "Decode Full AI Ad",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decode Full AI Ad": {
+      "main": [
+        [
+          {
+            "node": "Slack URL · Composite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack URL · Composite": {
+      "main": [
+        [
+          {
+            "node": "Attach Composite Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Composite Binary": {
+      "main": [
+        [
+          {
+            "node": "Upload Composite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Composite": {
+      "main": [
+        [
+          {
+            "node": "Slack URL · AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack URL · AI": {
+      "main": [
+        [
+          {
+            "node": "Attach AI Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach AI Binary": {
+      "main": [
+        [
+          {
+            "node": "Upload AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload AI": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Complete Body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Complete Body": {
+      "main": [
+        [
+          {
+            "node": "Slack · Complete Upload & Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack · Complete Upload & Share": {
+      "main": [
+        [
+          {
+            "node": "Loop One Product at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "c2d8cbb1-8800-4a0a-d6d2-2cc448a013ea",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "id": "Ow3moIAHQAzhXJEI",
+  "tags": []
+}

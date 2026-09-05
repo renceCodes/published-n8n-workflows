@@ -1,0 +1,611 @@
+{
+  "name": "Slack Ops Bot \u2014 03 Summarize Thread / Period",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "e464f8fc-0122-5a20-bd03-90dd7048f183",
+      "name": "When Called by Router",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1620,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "scope",
+              "leftValue": "={{ $json.scope }}",
+              "rightValue": "thread",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "17b7080a-e8b7-5874-88fe-a686d62cc526",
+      "name": "Thread or Channel?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1400,
+        320
+      ],
+      "notes": "'summarise this thread' reads one thread; 'summarise the last two weeks' reads channel history for a date window.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $json.thread_ts }}"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "d6458471-b24b-5942-b967-b63126246015",
+      "name": "Slack \u2014 Thread Replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1180,
+        200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.history",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "oldest",
+              "value": "={{ $json.slack_oldest }}"
+            },
+            {
+              "name": "latest",
+              "value": "={{ $json.slack_latest }}"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "cursor",
+                    "value": "={{ $response.body.response_metadata?.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.response_metadata?.next_cursor }}",
+              "limitPagesFetched": true,
+              "maxRequestCount": 10
+            }
+          }
+        }
+      },
+      "id": "293ed841-420f-540c-be24-ada6851540af",
+      "name": "Slack \u2014 Channel History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1180,
+        440
+      ],
+      "notes": "oldest/latest are Unix seconds computed by the router, so the window is exact.\n\nPagination is capped at 10 pages (~2000 messages). That cap is deliberate \u2014 an uncapped sweep of a busy channel will hit Slack's tier-3 rate limit. If you raise it, raise MAX_TRANSCRIPT_CHARS in Assemble Corpus too or the extra pages get thrown away.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Flatten however many pages Slack returned into one item \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// conversations.replies and conversations.history both answer with\n// { ok, messages: [...] }, and paginated requests arrive as one item per page,\n// so this one node covers both branches.\nconst ev = $('When Called by Router').first().json;\n\nconst pages = $input.all().map((i) => i.json ?? {});\nconst bad   = pages.filter((p) => p.ok === false);\nconst msgs  = pages.flatMap((p) => Array.isArray(p.messages) ? p.messages : []);\n\n// Slack returns history newest-first and replies oldest-first. Force one order.\nmsgs.sort((a, b) => Number(a.ts) - Number(b.ts));\n\nconst seen = new Set();\nconst clean = msgs.filter((m) => {\n  if (!m || !m.ts || seen.has(m.ts)) return false;\n  seen.add(m.ts);\n  if (m.subtype && m.subtype !== 'file_share' && m.subtype !== 'thread_broadcast') return false;\n  if (!String(m.text ?? '').trim()) return false;\n  return true;\n});\n\nreturn [{\n  json: {\n    ...ev,\n    messages: clean,\n    message_count: clean.length,\n    pages_fetched: pages.length,\n    slack_error: bad.length ? (bad[0].error || 'unknown') : null,\n  },\n}];\n"
+      },
+      "id": "37450928-0e3a-57cb-8041-826833309f2b",
+      "name": "Normalize Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -940,
+        320
+      ],
+      "notes": "Merges both branches and every pagination page into one item, deduped and sorted oldest-first.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/people?select=*&limit=500",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "81b2e685-7ec5-50b3-94a3-b177695341c2",
+      "name": "People Roster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -720,
+        320
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Build the Notion query body \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Date filters only. Status is evaluated in code afterwards, because a Notion\n// \"Status\" property, a \"Select\" and a checkbox all need different filter JSON\n// and hardcoding one of them breaks on the other two.\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  db:   v('NOTION_TASKS_DB_ID', 'REPLACE_NOTION_TASKS_DB_ID'),\n  due:  v('NOTION_PROP_DUE', 'Due'),\n};\n\nconst ev    = $input.first().json;\nconst TZ    = ev.tz || 'America/New_York';\nconst today = DateTime.now().setZone(TZ).startOf('day');\n\nconst start = ev.range_start_date || today.minus({ days: 14 }).toISODate();\nconst end   = ev.range_end_date   || today.toISODate();\n\nconst or = [\n  // touched during the period\n  { and: [\n    { timestamp: 'created_time', created_time: { on_or_after: start } },\n    { timestamp: 'created_time', created_time: { on_or_before: end } },\n  ] },\n  // due during the period, whenever it was created\n  { and: [\n    { property: PROPS.due, date: { on_or_after: start } },\n    { property: PROPS.due, date: { on_or_before: end } },\n  ] },\n  // still hanging over us from before the period \u2014 the most useful rows in a review\n  { property: PROPS.due, date: { before: today.toISODate() } },\n];\n\nreturn [{\n  json: {\n    ...ev,\n    notion_db: PROPS.db,\n    query_start: start,\n    query_end: end,\n    notion_query: {\n      filter: { or },\n      sorts: [{ timestamp: 'created_time', direction: 'ascending' }],\n      page_size: 100,\n    },\n  },\n}];\n"
+      },
+      "id": "1dac6339-2672-5054-a386-40b95cf3816c",
+      "name": "Build Notion Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $json.notion_db }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notion_query) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "start_cursor",
+                    "value": "={{ $response.body.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.has_more }}",
+              "limitPagesFetched": true,
+              "maxRequestCount": 5
+            }
+          }
+        }
+      },
+      "id": "bc20fa51-2224-51d3-acb6-bfa74d514f4d",
+      "name": "Notion \u2014 Query Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -280,
+        320
+      ],
+      "notes": "Date filters only \u2014 status is judged in Assemble Corpus so the workflow works whether your Status column is a Status, a Select or a checkbox.",
+      "notesInFlow": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_NOTION_CRED_ID",
+          "name": "Notion Internal Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Turn Slack messages + Notion rows into one reviewable corpus \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  assignee: v('NOTION_PROP_ASSIGNEE', 'Assignee'),\n  due:      v('NOTION_PROP_DUE', 'Due'),\n  status:   v('NOTION_PROP_STATUS', 'Status'),\n};\nconst DONE_WORDS = ['done', 'complete', 'completed', 'shipped', 'closed', 'archived', 'cancelled', 'canceled', 'live'];\nconst MAX_TRANSCRIPT_CHARS = 40000;\n\nconst ctx      = $('Build Notion Query').first().json;\nconst people   = $('People Roster').first().json?.body ?? [];\nconst notion   = $input.all().flatMap((i) => Array.isArray(i.json?.results) ? i.json.results : []);\nconst notionErr = $input.all().map((i) => i.json?.message).find(Boolean) ?? null;\n\nconst TZ    = ctx.tz || 'America/New_York';\nconst today = DateTime.now().setZone(TZ).startOf('day');\n\nconst byNotionId = new Map(people.filter((p) => p.notion_user_id).map((p) => [p.notion_user_id, p]));\nconst bySlackId  = new Map(people.map((p) => [p.slack_user_id, p]));\n\nconst nameFor = (id) => bySlackId.get(id)?.full_name || bySlackId.get(id)?.slack_handle || id;\n\n// \u2500\u2500 Transcript \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst msgs = Array.isArray(ctx.messages) ? ctx.messages : [];\nconst lines = msgs.map((m, idx) => {\n  const who  = m.bot_id ? 'OpsBot' : nameFor(m.user);\n  const when = DateTime.fromSeconds(Number(m.ts)).setZone(TZ).toFormat('yyyy-LL-dd HH:mm');\n  const text = String(m.text ?? '')\n    .replace(/<@([A-Z0-9]+)(?:\\|[^>]*)?>/g, (_, id) => '@' + nameFor(id))\n    .replace(/<(https?:\\/\\/[^|>]+)\\|([^>]+)>/g, '$2')\n    .replace(/<(https?:\\/\\/[^>]+)>/g, '$1')\n    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n    .replace(/\\s+/g, ' ').trim();\n  return { ts: m.ts, line: `#${idx + 1} [${when}] ${who}: ${text}` };\n});\n\n// If the period is huge, keep the RECENT end \u2014 a truncated tail is more\n// misleading in a review than a truncated head.\nlet transcript = lines.map((l) => l.line).join('\\n');\nlet truncated = false;\nif (transcript.length > MAX_TRANSCRIPT_CHARS) {\n  const kept = [];\n  let size = 0;\n  for (let i = lines.length - 1; i >= 0; i--) {\n    size += lines[i].line.length + 1;\n    if (size > MAX_TRANSCRIPT_CHARS) break;\n    kept.unshift(lines[i].line);\n  }\n  transcript = kept.join('\\n');\n  truncated = true;\n}\n\n// \u2500\u2500 Notion rows \u2192 flat, typed task records \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst titleOf = (props) => {\n  const key = Object.keys(props).find((k) => props[k]?.type === 'title');\n  const rt = key ? props[key].title : [];\n  return (rt || []).map((t) => t.plain_text ?? t.text?.content ?? '').join('').trim();\n};\nconst statusOf = (props) => {\n  const p = props[PROPS.status];\n  if (!p) return null;\n  if (p.status?.name) return p.status.name;\n  if (p.select?.name) return p.select.name;\n  if (typeof p.checkbox === 'boolean') return p.checkbox ? 'Done' : 'Not started';\n  if (p.formula?.string) return p.formula.string;\n  return null;\n};\nconst isDone = (s) => Boolean(s) && DONE_WORDS.some((w) => s.toLowerCase().includes(w));\n\nconst tasks = notion.filter((r) => r && r.id).map((r) => {\n  const props  = r.properties ?? {};\n  const status = statusOf(props);\n  const due    = props[PROPS.due]?.date?.start ?? null;\n  const assignees = (props[PROPS.assignee]?.people ?? []).map((u) => {\n    const p = byNotionId.get(u.id);\n    return p ? (p.full_name || p.slack_handle) : (u.name || 'unknown');\n  });\n  const slackIds = (props[PROPS.assignee]?.people ?? [])\n    .map((u) => byNotionId.get(u.id)?.slack_user_id).filter(Boolean);\n\n  const done    = isDone(status);\n  const overdue = Boolean(due) && !done && DateTime.fromISO(due, { zone: TZ }) < today;\n\n  return {\n    id: r.id,\n    url: r.url ?? null,\n    title: titleOf(props) || '(untitled)',\n    status: status ?? 'unknown',\n    done,\n    overdue,\n    due,\n    no_due: !due,\n    assignees,\n    assignee_slack: slackIds,\n    created: r.created_time ?? null,\n    edited: r.last_edited_time ?? null,\n    in_period: Boolean(r.created_time) &&\n      r.created_time.slice(0, 10) >= ctx.query_start && r.created_time.slice(0, 10) <= ctx.query_end,\n  };\n});\n\n// Oldest first: due date if there is one, otherwise creation date. This is the\n// order the user asked for and it is decided here, not by the model.\nconst sortKey = (t) => t.due || (t.created ? t.created.slice(0, 10) : '9999-12-31');\ntasks.sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0));\n\nconst openTasks = tasks.filter((t) => !t.done);\nconst taskDigest = tasks.map((t) =>\n  `- [${t.done ? 'DONE' : t.overdue ? 'OVERDUE' : 'OPEN'}] ${t.title} | owner: ${t.assignees.join(', ') || 'unassigned'} | due: ${t.due || 'none'} | status: ${t.status}`\n).join('\\n');\n\nreturn [{\n  json: {\n    ...ctx,\n    transcript,\n    transcript_truncated: truncated,\n    transcript_lines: lines.length,\n    tasks,\n    task_count: tasks.length,\n    open_count: openTasks.length,\n    overdue_count: tasks.filter((t) => t.overdue).length,\n    done_count: tasks.filter((t) => t.done).length,\n    no_due_count: openTasks.filter((t) => t.no_due).length,\n    notion_error: notionErr,\n    summarizer_input: [\n      `PERIOD: ${ctx.query_start} to ${ctx.query_end} (${TZ}). Today is ${today.toISODate()}.`,\n      `SCOPE: ${ctx.scope === 'thread' ? 'a single Slack thread' : 'channel history'}`,\n      `USER ASKED: ${ctx.question || ctx.text}`,\n      truncated ? 'NOTE: the transcript below is truncated to the most recent messages in the period.' : '',\n      '',\n      'NOTION TASKS ALREADY ON RECORD FOR THIS PERIOD',\n      taskDigest || '(none)',\n      '',\n      'SLACK TRANSCRIPT (oldest first, #n is the message number)',\n      transcript || '(no messages found in this period)',\n    ].filter(Boolean).join('\\n'),\n  },\n}];\n"
+      },
+      "id": "7e4ab399-b1e1-50e3-b993-22542e1f1848",
+      "name": "Assemble Corpus",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        320
+      ],
+      "notes": "Builds the transcript AND the typed task ledger. Sort order (oldest first) and every done/open/overdue flag are decided here in code \u2014 the model is never asked to judge whether something is finished.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.summarizer_input }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You review a period of Slack activity for an operations team. Your reader is a manager who was not present and will act on what you write.\n\nWHAT MATTERS\n- What actually happened and who did it, in order.\n- Every commitment anyone made, however casually phrased (\"I'll take that\", \"leave it with me\", \"on it\").\n- Whether each commitment was later confirmed finished IN THE TRANSCRIPT. Silence is not completion. Somebody saying they will start is not completion.\n- Questions nobody answered, and dates that have quietly slipped.\n\nRULES\n- Never mark explicitly_completed true unless a message actually says the thing is done. This flag drives what gets chased, so a false positive means real work gets dropped.\n- Never invent a commitment, an owner, or a date. \"unclear owner\" is a valid answer.\n- Phrase each `what` so it reads like a task title, because it is matched against Notion task titles by word overlap. Drop names and dates from it.\n- Ignore bot messages, joins, leaves and pure reactions.\n- Do not restate the Notion task list back to me \u2014 I already have it and I render it myself. Use it only to know what is already tracked.\n- Plain sentences. No preamble, no \"in summary\", no encouragement."
+            }
+          ]
+        }
+      },
+      "id": "5845d12e-0e51-5153-875e-952527dbcbb9",
+      "name": "Summarize Period",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        180,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-opus-5",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 8000
+        }
+      },
+      "id": "fb60b300-be2f-5c55-acbd-8669a0fdada2",
+      "name": "Claude Opus 5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        560
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_ANTHROPIC_CRED_ID",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"headline\",\n    \"narrative\",\n    \"decisions\",\n    \"commitments\",\n    \"open_questions\",\n    \"risks\"\n  ],\n  \"properties\": {\n    \"headline\": {\n      \"type\": \"string\",\n      \"description\": \"Under 70 chars, states what this period was actually about. Not 'Summary of the last two weeks'.\"\n    },\n    \"narrative\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"3-8 bullets, chronological, of what actually happened. Each names who did or said it. No filler bullets like 'the team discussed various topics'.\"\n    },\n    \"decisions\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"Decisions that were actually settled, each including who settled it. Empty array if none were.\"\n    },\n    \"commitments\": {\n      \"type\": \"array\",\n      \"description\": \"Every piece of work someone said they or another person would do, whether or not it sounds official.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"what\",\n          \"owner\",\n          \"explicitly_completed\"\n        ],\n        \"properties\": {\n          \"what\": {\n            \"type\": \"string\",\n            \"description\": \"The deliverable in under 100 chars, phrased so it can be matched against a task title. No names, no dates.\"\n          },\n          \"owner\": {\n            \"type\": \"string\",\n            \"description\": \"The person's name as it appears in the transcript, or 'unclear owner'.\"\n          },\n          \"due_phrase\": {\n            \"type\": \"string\",\n            \"description\": \"The verbatim deadline words if any were said ('by Friday', 'end of month'). Empty string otherwise.\"\n          },\n          \"message_ref\": {\n            \"type\": \"string\",\n            \"description\": \"The #n message number where it was committed to.\"\n          },\n          \"explicitly_completed\": {\n            \"type\": \"boolean\",\n            \"description\": \"true ONLY if a later message in the transcript states it is finished, shipped or done. Someone saying they will do it, or going quiet, is false. When in doubt, false.\"\n          },\n          \"evidence\": {\n            \"type\": \"string\",\n            \"description\": \"The short verbatim phrase that made you call it a commitment.\"\n          }\n        }\n      }\n    },\n    \"open_questions\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"Questions asked in the transcript that nobody answered. Empty array if none.\"\n    },\n    \"risks\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"Blockers, slipping dates, repeated complaints, or things stated and then dropped. Empty array if none.\"\n    }\n  }\n}"
+      },
+      "id": "4a635d7c-7a38-5493-800f-5c6a08c545eb",
+      "name": "Summary Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        280,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Compose the Slack digest \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Every status flag below comes from Notion data, never from the model. The\n// model writes prose; the code decides what is done.\nconst MAX_CHARS = 3600;\n\nconst ctx = $('Assemble Corpus').first().json;\nconst out = $input.first().json.output ?? {};\nconst TZ  = ctx.tz || 'America/New_York';\nconst today = DateTime.now().setZone(TZ).startOf('day');\n\nconst fmtDay = (iso) => iso ? DateTime.fromISO(iso, { zone: TZ }).toFormat('LLL d') : null;\n\n// Fuzzy match a spoken commitment against the Notion task titles, so we can\n// tell \"already written down\" from \"said out loud and never recorded\".\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\\s+/)\n  .filter((w) => w.length > 3 && !['with','from','that','this','will','have','need','into','make','take'].includes(w));\nconst overlap = (a, b) => {\n  const A = new Set(norm(a));\n  const B = new Set(norm(b));\n  if (!A.size || !B.size) return 0;\n  let hit = 0;\n  A.forEach((w) => { if (B.has(w)) hit++; });\n  return hit / Math.min(A.size, B.size);\n};\nconst matchTask = (text) => {\n  let best = null;\n  let score = 0;\n  for (const t of ctx.tasks) {\n    const s = overlap(text, t.title);\n    if (s > score) { score = s; best = t; }\n  }\n  return score >= 0.5 ? best : null;\n};\n\nconst L = [];\nconst period = `${fmtDay(ctx.query_start)} \u2013 ${fmtDay(ctx.query_end)}`;\nL.push(`*${out.headline || (ctx.scope === 'thread' ? 'Thread summary' : 'Period review')}*`);\nL.push(`_${ctx.scope === 'thread' ? 'this thread' : period} \u00b7 ${ctx.transcript_lines} messages \u00b7 ${ctx.task_count} tasks on record_`);\nL.push('');\n\nif (Array.isArray(out.narrative) && out.narrative.length) {\n  out.narrative.slice(0, 8).forEach((b) => L.push(`\u2022 ${b}`));\n  L.push('');\n}\n\nif (Array.isArray(out.decisions) && out.decisions.length) {\n  L.push('*Decisions*');\n  out.decisions.slice(0, 8).forEach((d) => L.push(`\u2022 ${d}`));\n  L.push('');\n}\n\n// \u2500\u2500 The task ledger: oldest first, every row flagged \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nif (ctx.tasks.length) {\n  L.push(`*Tasks, oldest first*  (${ctx.done_count} done \u00b7 ${ctx.open_count} open \u00b7 ${ctx.overdue_count} overdue)`);\n  const shown = ctx.tasks.slice(0, 30);\n  shown.forEach((t) => {\n    const icon = t.done ? '\u2705' : t.overdue ? '\ud83d\udd34' : t.no_due ? '\u26aa' : '\ud83d\udfe1';\n    const who  = t.assignees.length ? t.assignees.join(', ') : '_unassigned_';\n    const when = t.due ? fmtDay(t.due) : 'no date';\n    const link = t.url ? `<${t.url}|${t.title}>` : t.title;\n    let row = `${icon} ${link} \u2014 ${who} \u00b7 ${when}`;\n    if (t.overdue) {\n      const days = Math.floor(today.diff(DateTime.fromISO(t.due, { zone: TZ }), 'days').days);\n      row += ` \u00b7 *${days}d overdue*`;\n    }\n    if (!t.done && t.no_due) row += ' \u00b7 *no due date, never reminded*';\n    L.push(row);\n  });\n  if (ctx.tasks.length > shown.length) L.push(`_\u2026and ${ctx.tasks.length - shown.length} more in Notion_`);\n  L.push('');\n}\n\n// \u2500\u2500 Said in Slack, never written down \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst spoken = Array.isArray(out.commitments) ? out.commitments : [];\nconst untracked = spoken\n  .filter((c) => c && c.what && !c.explicitly_completed)\n  .map((c) => ({ c, task: matchTask(c.what) }))\n  .filter((x) => !x.task);\n\nif (untracked.length) {\n  L.push('*Committed to in Slack but not in Notion*');\n  untracked.slice(0, 12).forEach(({ c }) => {\n    const bits = [c.owner || 'unclear owner'];\n    if (c.due_phrase) bits.push(c.due_phrase);\n    L.push(`\u26a0\ufe0f ${c.what} \u2014 _${bits.join(' \u00b7 ')}_`);\n  });\n  L.push('_Reply `@OpsBot task for @name: \u2026` and I will record any of these._');\n  L.push('');\n}\n\nconst stillOpen = spoken.filter((c) => c && c.what && !c.explicitly_completed && matchTask(c.what) && !matchTask(c.what).done);\nif (stillOpen.length) {\n  L.push('*Discussed and still not confirmed done*');\n  stillOpen.slice(0, 10).forEach((c) => {\n    const t = matchTask(c.what);\n    L.push(`\ud83d\udfe0 ${t.url ? `<${t.url}|${t.title}>` : t.title} \u2014 status \\`${t.status}\\``);\n  });\n  L.push('');\n}\n\nif (Array.isArray(out.open_questions) && out.open_questions.length) {\n  L.push('*Unanswered questions*');\n  out.open_questions.slice(0, 6).forEach((q) => L.push(`\u2022 ${q}`));\n  L.push('');\n}\n\nif (Array.isArray(out.risks) && out.risks.length) {\n  L.push('*Worth a look*');\n  out.risks.slice(0, 6).forEach((r) => L.push(`\u2022 ${r}`));\n  L.push('');\n}\n\n// Never hide a partial result behind a clean-looking summary.\nconst caveats = [];\nif (ctx.transcript_truncated) caveats.push('transcript was truncated to the most recent messages in the period');\nif (ctx.slack_error)  caveats.push(`Slack history error: \\`${ctx.slack_error}\\``);\nif (ctx.notion_error) caveats.push(`Notion query error: \\`${String(ctx.notion_error).slice(0, 120)}\\``);\nif (!ctx.transcript_lines) caveats.push('no Slack messages were readable for this period \u2014 check that the bot is in the channel and has `channels:history`');\nif (caveats.length) L.push(`_\u26a0\ufe0f ${caveats.join(' \u00b7 ')}_`);\n\nlet text = L.join('\\n').trim();\nif (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS - 40).trimEnd() + '\\n_\u2026truncated_';\n\nreturn [{ json: { slack_text: text, task_count: ctx.task_count, untracked: untracked.length } }];\n"
+      },
+      "id": "a99df22d-a11a-57c5-9cbc-7ec07284af3c",
+      "name": "Compose Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        320
+      ],
+      "notes": "Merges the model's prose with the deterministic ledger, then cross-references spoken commitments against Notion titles by word overlap so 'said in Slack but never written down' becomes its own section. Caveats (truncation, Slack/Notion errors) are always printed \u2014 a partial review must not read as a complete one.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Assemble Corpus').first().json.channel, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Assemble Corpus').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6a450217-50f6-585e-975a-771f1ad94c5a",
+      "name": "Slack \u2014 Post Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        320
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "When Called by Router": {
+      "main": [
+        [
+          {
+            "node": "Thread or Channel?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread or Channel?": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Thread Replies",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack \u2014 Channel History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Thread Replies": {
+      "main": [
+        [
+          {
+            "node": "Normalize Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Channel History": {
+      "main": [
+        [
+          {
+            "node": "Normalize Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Messages": {
+      "main": [
+        [
+          {
+            "node": "People Roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People Roster": {
+      "main": [
+        [
+          {
+            "node": "Build Notion Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notion Query": {
+      "main": [
+        [
+          {
+            "node": "Notion \u2014 Query Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion \u2014 Query Tasks": {
+      "main": [
+        [
+          {
+            "node": "Assemble Corpus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Corpus": {
+      "main": [
+        [
+          {
+            "node": "Summarize Period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Summarize Period",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summary Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Summarize Period",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Period": {
+      "main": [
+        [
+          {
+            "node": "Compose Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Digest": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Post Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

@@ -1,0 +1,1123 @@
+{
+  "name": "Nucleus — Platform Detection & Multi-Source Scrape (gated)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nucleus-scrape",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Webhook — Form Submitted",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        300
+      ],
+      "webhookId": "a1000000-0000-4000-8000-000000000001"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "secret-check",
+              "leftValue": "={{ $json.headers['x-nucleus-secret'] }}",
+              "rightValue": "test-secret-123",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Verify Shared Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -900,
+        300
+      ],
+      "notes": "DEV VALUE. n8n Cloud has no $env, so this is a literal.\nBefore activating: create a Variable NUCLEUS_SHARED_SECRET (Settings > Variables) and change the right-hand value to {{ $vars.NUCLEUS_SHARED_SECRET }}."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, nucleus_id: $('Webhook — Form Submitted').item.json.body.nucleus_id }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Respond 202 Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -680,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: \"unauthorized\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -680,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read the whole intake form. Anything the client told us directly is ground\n// truth and goes straight to the scrapers; the agent only fills the gaps.\n//\n// Expected body.resources (mirrors the nucleus-intake form in src/config/intake-forms.ts):\n//   website, other_urls[], product_names[], category_terms[]\n//   own_handles { twitter, instagram, facebook, youtube }\n//   own_subreddits[], community_subreddits[]\n//   competitors[ { name, twitter, instagram, subreddit } ]\n//   keyword_seeds[], hashtags[]\n//   forbidden_words[], founder_phrases[]\n//   social_handles_freetext\n\nconst body = $input.first().json.body ?? $input.first().json;\nconst res = body.resources ?? {};\n\nconst arr = (v) => (Array.isArray(v) ? v.filter(Boolean) : v ? [v] : []);\nconst clean = (h) =>\n  String(h || '').trim().replace(/^@/, '').replace(/^r\\//i, '').replace(/\\/+$/, '');\n\nconst competitors = arr(res.competitors).map((c) =>\n  typeof c === 'string' ? { name: c } : c\n);\n\n// Every URL we might want to fetch ourselves.\nconst urls = [];\nconst pushUrl = (v) => {\n  if (!v) return;\n  if (Array.isArray(v)) return v.forEach(pushUrl);\n  String(v).split(/[\\s,;]+/).forEach((tok) => {\n    const m = tok.match(/https?:\\/\\/[^\\s\"'<>)]+/i);\n    if (m) urls.push(m[0].replace(/[.,)]+$/, ''));\n  });\n};\npushUrl(res.website);\npushUrl(res.other_urls);\npushUrl(res.social_handles_freetext);\n\nconst own = res.own_handles ?? {};\n\nconst supplied = {\n  own_twitter: clean(own.twitter),\n  own_instagram: clean(own.instagram),\n  own_subreddits: arr(res.own_subreddits).map(clean),\n  community_subreddits: arr(res.community_subreddits).map(clean),\n  competitors: competitors.map((c) => ({\n    name: c.name ?? '',\n    twitter: clean(c.twitter),\n    instagram: clean(c.instagram),\n    subreddit: clean(c.subreddit),\n  })),\n  keyword_seeds: arr(res.keyword_seeds),\n  hashtags: arr(res.hashtags).map((h) => String(h).replace(/^#/, '')),\n  product_names: arr(res.product_names),\n  category_terms: arr(res.category_terms),\n  forbidden_words: arr(res.forbidden_words),\n  founder_phrases: arr(res.founder_phrases),\n};\n\n// What the agent still needs to find. Naming the gaps explicitly stops it\n// re-deriving handles we were already given.\nconst gaps = [];\nif (!supplied.own_twitter) gaps.push('the client\\'s own X/Twitter handle');\nif (!supplied.own_instagram) gaps.push('the client\\'s own Instagram handle');\nif (!supplied.own_subreddits.length && !supplied.community_subreddits.length)\n  gaps.push('subreddits where their customers talk');\nsupplied.competitors.forEach((c) => {\n  if (c.name && !c.twitter) gaps.push(`X/Twitter handle for competitor \"${c.name}\"`);\n  if (c.name && !c.subreddit) gaps.push(`subreddit for competitor \"${c.name}\"`);\n});\n\nconst blob = [\n  `CLIENT: ${body.client_label ?? '(unknown)'}`,\n  `WEBSITE: ${res.website ?? '(none given)'}`,\n  `PRODUCTS: ${supplied.product_names.join(', ') || '(none)'}`,\n  `CATEGORY TERMS: ${supplied.category_terms.join(', ') || '(none)'}`,\n  '',\n  'ALREADY SUPPLIED BY THE CLIENT — do not re-derive these:',\n  `  own X handle:        ${supplied.own_twitter || '(not given)'}`,\n  `  own Instagram:       ${supplied.own_instagram || '(not given)'}`,\n  `  own subreddits:      ${supplied.own_subreddits.join(', ') || '(none)'}`,\n  `  community subreddits:${supplied.community_subreddits.join(', ') || '(none)'}`,\n  `  competitors:         ${supplied.competitors.map((c) =>\n       `${c.name}${c.twitter ? ' X:@' + c.twitter : ''}${c.subreddit ? ' r/' + c.subreddit : ''}`\n     ).join(' | ') || '(none)'}`,\n  `  keyword seeds:       ${supplied.keyword_seeds.length} supplied`,\n  `  hashtags:            ${supplied.hashtags.join(', ') || '(none)'}`,\n  '',\n  `STILL MISSING — find these if you can:`,\n  gaps.length ? gaps.map((g) => `  - ${g}`).join('\\n') : '  (nothing — all targets supplied)',\n  '',\n  `CLIENT FREE TEXT: ${res.social_handles_freetext ?? '(none)'}`,\n].join('\\n');\n\nreturn [\n  {\n    json: {\n      nucleus_id: body.nucleus_id,\n      nucleus_slug: body.nucleus_slug,\n      submission_id: body.submission_id,\n      client_label: body.client_label ?? '',\n      primary_url: urls[0] ?? '',\n      candidate_urls: [...new Set(urls)].slice(0, 10),\n      supplied,\n      gaps,\n      intake_blob: blob,\n    },\n  },\n];\n"
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Normalize Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -460,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.primary_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Fetch Client Site",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -240,
+        180
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "Deterministic pre-fetch so the agent starts with real evidence. Never fatal — if the site is down we still run on the client's free text."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pull social links straight out of the homepage HTML. Cheap, deterministic,\n// and it means the LLM classifies evidence instead of inventing handles.\n\nconst intake = $('Normalize Intake').first().json;\nconst html = String($input.first().json.data ?? $input.first().json.body ?? '');\n\nconst PATTERNS = {\n  instagram: /https?:\\/\\/(?:www\\.)?instagram\\.com\\/([A-Za-z0-9_.]+)/gi,\n  facebook: /https?:\\/\\/(?:www\\.|web\\.|m\\.)?facebook\\.com\\/([A-Za-z0-9_.\\-]+)/gi,\n  twitter: /https?:\\/\\/(?:www\\.)?(?:twitter|x)\\.com\\/([A-Za-z0-9_]+)/gi,\n  reddit: /https?:\\/\\/(?:www\\.|old\\.)?reddit\\.com\\/(?:r\\/)?([A-Za-z0-9_]+)/gi,\n};\n\nconst SKIP = new Set([\n  'sharer', 'share', 'intent', 'home', 'plugins', 'tr', 'p', 'pages',\n  'privacy', 'legal', 'policies', 'explore', 'about', 'help', 'i', 'login',\n]);\n\nconst found = [];\nfor (const [platform, re] of Object.entries(PATTERNS)) {\n  let m;\n  while ((m = re.exec(html)) !== null) {\n    const handle = m[1];\n    if (!handle || SKIP.has(handle.toLowerCase())) continue;\n    found.push({ platform, handle, url: m[0] });\n  }\n}\n\nconst seen = new Set();\nconst links = found.filter((f) => {\n  const k = `${f.platform}:${f.handle.toLowerCase()}`;\n  if (seen.has(k)) return false;\n  seen.add(k);\n  return true;\n});\n\nconst evidence = links.length\n  ? links.map((l) => `- ${l.platform}: ${l.url}`).join('\\n')\n  : '(no social links found in the page HTML)';\n\nreturn [\n  {\n    json: {\n      ...intake,\n      scraped_links: links,\n      agent_input: `${intake.intake_blob}\\n\\nLINKS FOUND ON THEIR WEBSITE:\\n${evidence}`,\n    },\n  },\n];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Extract Candidate Links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -20,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "folder",
+        "name": "={{ $json.nucleus_slug }}",
+        "driveId": {
+          "__rl": true,
+          "value": "0AMLRYE8trMvZUk9PVA",
+          "mode": "list",
+          "cachedResultName": "Web Scraper"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "root",
+          "mode": "list",
+          "cachedResultName": "/"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000001b",
+      "name": "Create folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        100,
+        620
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive account"
+        }
+      },
+      "notes": "SIDE BRANCH — deliberately has no output connection. It must NOT sit in the data path; any Drive node replaces the item and would wipe the binary before upload.\n\nKeep it positioned LEFT of the agent: n8n v1 runs branches by canvas position, so this guarantees the folder exists before Drive — Archive Raw needs its ID.\n\nNOT IDEMPOTENT — creates a new folder every run. Real fix: store drive_folder_id on the nuclei row in WF-A and read it back here."
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.agent_input }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You find scrape targets for a voice-of-customer pipeline.\n\nThe client filled in an intake form. Its contents are in your input, split into what they ALREADY SUPPLIED and what is STILL MISSING.\n\nYour job:\n1. Echo back every supplied target as a `detected` entry with confidence 1.0 and evidence \"supplied by client\". Do not second-guess these.\n2. Fill the STILL MISSING items. Use the fetch_page tool to visit the client's website, a /contact or /about page, or a competitor's site to find handles.\n3. Add any additional subreddits or competitor profiles you can justify from evidence.\n4. Return keyword seeds. The client's own seeds are already supplied and will be used — add 10-20 MORE that they did not think of: complaint phrasings, comparison queries, switching-away language, and the words someone types when frustrated.\n\nPlatforms: reddit, instagram, twitter.\nDo NOT return facebook entries. Facebook is searched by keyword downstream, not by profile.\n\nRules:\n- Never invent a handle. If you cannot verify one, leave it out. An empty list is correct.\n- target_type must be one of: own_profile, competitor_profile, subreddit, keyword, hashtag.\n- confidence 0.0-1.0. Use 1.0 only for client-supplied values, 0.9+ for a handle you saw in a link, lower for inference.\n- evidence must quote the exact text or URL that justified the entry.\n- Normalize handles: strip @, strip trailing slashes, strip r/ from subreddits.\n- twitter covers both twitter.com and x.com."
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "name": "AI Agent — Platform Detector",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        280,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-opus-5",
+          "mode": "list",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 8000
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000009",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        200,
+        400
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_WITH_YOUR_ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic account"
+        }
+      },
+      "notes": "DO NOT set Temperature / Top P / Top K in Options. claude-opus-5 rejects sampling parameters with a 400."
+    },
+    {
+      "parameters": {
+        "toolDescription": "Fetch a web page and return its text. Use this to visit the client's website, a /contact or /about page, or a linked page, when you need to find or confirm a social media handle.",
+        "method": "GET",
+        "url": "{url}",
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "url",
+              "description": "The full URL to fetch, including the https:// scheme",
+              "type": "string"
+            }
+          ]
+        },
+        "optimizeResponse": true,
+        "responseType": "html"
+      },
+      "id": "a1000000-0000-4000-8000-00000000000b",
+      "name": "fetch_page",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        380,
+        400
+      ],
+      "notes": "URL is the literal placeholder {url}, NOT a $fromAI() expression — this node fills placeholders from the Placeholder Definitions list. $fromAI() resolves to undefined here and produces \"Invalid URL\"."
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"brand_name\": {\n      \"type\": \"string\",\n      \"description\": \"The business name as they refer to themselves\"\n    },\n    \"detected\": {\n      \"type\": \"array\",\n      \"description\": \"Every scrape target identified, one entry per profile/subreddit\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"platform\": {\n            \"type\": \"string\",\n            \"enum\": [\"reddit\", \"instagram\", \"twitter\"]\n          },\n          \"handle\": {\n            \"type\": \"string\",\n            \"description\": \"Handle or subreddit name, no @ and no r/ prefix\"\n          },\n          \"url\": {\n            \"type\": \"string\",\n            \"description\": \"Canonical profile URL\"\n          },\n          \"target_type\": {\n            \"type\": \"string\",\n            \"enum\": [\"own_profile\", \"competitor_profile\", \"subreddit\", \"keyword\", \"hashtag\"]\n          },\n          \"confidence\": {\n            \"type\": \"number\"\n          },\n          \"evidence\": {\n            \"type\": \"string\",\n            \"description\": \"The exact text or URL that justified this entry\"\n          }\n        },\n        \"required\": [\"platform\", \"handle\", \"url\", \"target_type\", \"confidence\", \"evidence\"]\n      }\n    },\n    \"keywords\": {\n      \"type\": \"array\",\n      \"items\": { \"type\": \"string\" },\n      \"description\": \"10-20 phrases a real customer would type about this business or category\"\n    },\n    \"notes\": {\n      \"type\": \"string\",\n      \"description\": \"Anything ambiguous a human should check\"\n    }\n  },\n  \"required\": [\"brand_name\", \"detected\", \"keywords\", \"notes\"]\n}"
+      },
+      "id": "a1000000-0000-4000-8000-00000000000a",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        560,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build one scrape job per target.\n//\n// CLIENT-SUPPLIED TARGETS ARE GROUND TRUTH and are added first at confidence 1.0.\n// Agent-detected targets are only added if they cover something the client didn't.\n//\n// Actor IDs and input keys come from each actor's published input schema on\n// apify.com — not from the console form labels.\nconst ACTORS = {\n  reddit:    'trudax~reddit-scraper-lite',        // $3.80/1k results\n  instagram: 'apify~instagram-post-scraper',      // $1.50/1k posts\n  facebook:  'scraper_one~facebook-posts-search', // $2.49/1k, KEYWORD SEARCH\n  twitter:   'apidojo~tweet-scraper',\n};\n\n// Caps. Every result is billable, so bound the fan-out explicitly rather than\n// letting an enthusiastic agent run up the bill.\nconst MAX_ITEMS   = 200;\nconst MAX_SUBS    = 6;   // reddit subreddit jobs\nconst MAX_TWITTER = 5;   // own + competitors\nconst MAX_INSTA   = 3;\nconst FB_QUERIES  = 4;   // facebook takes ONE query per run\nconst MAX_KEYWORDS = 25;\n\nconst intake = $('Extract Candidate Links').first().json;\nconst sup = intake.supplied ?? {};\nconst raw = $input.first().json;\nconst parsed = raw.output ?? raw;\nconst detected = Array.isArray(parsed.detected) ? parsed.detected : [];\n\n// Client seeds first — they know what their customers type. Agent keywords\n// supplement, they don't replace.\nconst keywords = [...new Set([\n  ...(sup.keyword_seeds ?? []),\n  ...(Array.isArray(parsed.keywords) ? parsed.keywords : []),\n])].filter(Boolean).slice(0, MAX_KEYWORDS);\n\nconst base = {\n  nucleus_id: intake.nucleus_id,\n  nucleus_slug: intake.nucleus_slug,\n  submission_id: intake.submission_id,\n  brand_name: parsed.brand_name ?? intake.client_label,\n  agent_notes: parsed.notes ?? '',\n  keywords,\n  forbidden_words: sup.forbidden_words ?? [],\n};\n\nconst jobs = [];\nconst seen = new Set();\nconst add = (o) => {\n  const key = `${o.platform}:${(o.handle || o.query || o.target_type).toLowerCase()}`;\n  if (seen.has(key)) return;\n  seen.add(key);\n  jobs.push({ json: { ...base, query: '', handle: '', target_url: '', ...o } });\n};\n\nconst count = (p, t) =>\n  jobs.filter((j) => j.json.platform === p && (!t || j.json.target_type === t)).length;\n\n// ── 1. Client-supplied targets ─────────────────────────────────────────────\nif (sup.own_twitter) {\n  add({ platform: 'twitter', handle: sup.own_twitter, target_type: 'own_profile',\n        confidence: 1, evidence: 'supplied by client',\n        actor_id: ACTORS.twitter, max_items: MAX_ITEMS });\n}\nif (sup.own_instagram) {\n  add({ platform: 'instagram', handle: sup.own_instagram, target_type: 'own_profile',\n        confidence: 1, evidence: 'supplied by client',\n        actor_id: ACTORS.instagram, max_items: MAX_ITEMS });\n}\nfor (const s of [...(sup.own_subreddits ?? []), ...(sup.community_subreddits ?? [])]) {\n  if (count('reddit', 'subreddit') >= MAX_SUBS) break;\n  add({ platform: 'reddit', handle: s, target_type: 'subreddit', confidence: 1,\n        evidence: 'supplied by client', actor_id: ACTORS.reddit, max_items: MAX_ITEMS });\n}\nfor (const c of sup.competitors ?? []) {\n  if (c.twitter && count('twitter') < MAX_TWITTER) {\n    add({ platform: 'twitter', handle: c.twitter, target_type: 'competitor_profile',\n          confidence: 1, evidence: `supplied by client (competitor: ${c.name})`,\n          actor_id: ACTORS.twitter, max_items: MAX_ITEMS });\n  }\n  if (c.subreddit && count('reddit', 'subreddit') < MAX_SUBS) {\n    add({ platform: 'reddit', handle: c.subreddit, target_type: 'subreddit', confidence: 1,\n          evidence: `supplied by client (competitor: ${c.name})`,\n          actor_id: ACTORS.reddit, max_items: MAX_ITEMS });\n  }\n  if (c.instagram && count('instagram') < MAX_INSTA) {\n    add({ platform: 'instagram', handle: c.instagram, target_type: 'competitor_profile',\n          confidence: 1, evidence: `supplied by client (competitor: ${c.name})`,\n          actor_id: ACTORS.instagram, max_items: MAX_ITEMS });\n  }\n}\n\n// ── 2. Agent-detected, filling whatever the client left blank ──────────────\nconst LIMIT = { reddit: MAX_SUBS, twitter: MAX_TWITTER, instagram: MAX_INSTA };\nfor (const dd of detected) {\n  if (!['reddit', 'instagram', 'twitter'].includes(dd.platform)) continue;\n  if (typeof dd.confidence === 'number' && dd.confidence < 0.5) continue;\n  if (dd.target_type === 'keyword' || dd.target_type === 'hashtag') continue;\n  if (count(dd.platform) >= LIMIT[dd.platform]) continue;\n  add({ platform: dd.platform, handle: dd.handle, target_url: dd.url,\n        target_type: dd.target_type, confidence: dd.confidence, evidence: dd.evidence,\n        actor_id: ACTORS[dd.platform], max_items: MAX_ITEMS });\n}\n\n// ── 3. Reddit keyword sweep — densest source of unprompted customer language ─\nif (keywords.length) {\n  add({ platform: 'reddit', target_type: 'keyword', confidence: 1,\n        evidence: `keyword sweep (${(sup.keyword_seeds ?? []).length} client seeds + agent additions)`,\n        actor_id: ACTORS.reddit, max_items: MAX_ITEMS });\n}\n\n// ── 4. Facebook — keyword search only; this actor has no concept of a profile ─\nconst fbQueries = [\n  ...(sup.keyword_seeds ?? []),\n  base.brand_name,\n  ...(sup.product_names ?? []),\n].filter(Boolean).slice(0, FB_QUERIES);\nfor (const q of fbQueries) {\n  add({ platform: 'facebook', query: q, target_type: 'keyword', confidence: 1,\n        evidence: `facebook post search: ${q}`,\n        actor_id: ACTORS.facebook, max_items: 100 });\n}\n\nif (!jobs.length) {\n  throw new Error(\n    'No scrapeable targets. The client supplied none and the agent found none.\\n' +\n    'Agent notes: ' + (parsed.notes ?? '(none)')\n  );\n}\n\nconsole.log(\n  `${jobs.length} jobs — ` +\n  ['reddit', 'twitter', 'instagram', 'facebook']\n    .map((p) => `${p}:${count(p)}`).join('  ') +\n  `\\nkeywords: ${(sup.keyword_seeds ?? []).length} client + ` +\n  `${keywords.length - (sup.keyword_seeds ?? []).length} agent = ${keywords.length}`\n);\n\nreturn jobs;\n"
+      },
+      "id": "a1000000-0000-4000-8000-00000000000c",
+      "name": "Build Scrape Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-reddit",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "reddit",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reddit"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-instagram",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "instagram",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "instagram"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-facebook",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "facebook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "facebook"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-twitter",
+                    "leftValue": "={{ $json.platform }}",
+                    "rightValue": "twitter",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "twitter"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "unsupported"
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000000d",
+      "name": "Route By Platform",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({\n  actor_input: Object.assign(\n    {\n      skipComments: false,   // COMMENTS ARE THE POINT. Never turn this on.\n      skipUserPosts: true,\n      skipCommunity: true,\n      maxItems: $json.max_items,\n      maxPostCount: 30,\n      maxComments: 100\n    },\n    $json.target_type === 'subreddit'\n      ? { startUrls: [{ url: 'https://www.reddit.com/r/' + $json.handle + '/' }] }\n      : { searches: $json.keywords, searchPosts: true, searchComments: true }\n  )\n}) }}",
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000e",
+      "name": "Reddit Job",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1140,
+        -60
+      ],
+      "notes": "trudax~reddit-scraper-lite — $3.80/1000 results, pay-per-result, no rental.\n\nKeys confirmed from the actor's published input schema: startUrls, searches, maxItems, maxPostCount, maxComments, skipComments, skipUserPosts, skipCommunity, searchPosts, searchComments.\n\nsort and time are deliberately omitted — the schema lists their values with inconsistent casing (New vs new), so defaults are used rather than risk a rejected enum."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({\n  actor_input: {\n    username: [$json.handle],\n    resultsLimit: 30,\n    skipPinnedPosts: false\n  }\n}) }}",
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000f",
+      "name": "Instagram Job",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1140,
+        100
+      ],
+      "notes": "apify~instagram-post-scraper — $1.50/1000 posts, maintained by Apify.\n\nKeys confirmed from the published input schema: username (array of usernames, profile URLs, or post URLs), resultsLimit, skipPinnedPosts, onlyPostsNewerThan, dataDetailLevel.\n\ndataDetailLevel is OMITTED on purpose. Its default is 'basicData' and the schema does not state whether that tier includes comments. If the run returns posts but zero comments, set dataDetailLevel to the detailed variant listed in the actor's own JSON tab — comments are the only reason this branch exists."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({\n  actor_input: {\n    query: $json.query,\n    resultsCount: $json.max_items,\n    searchType: 'latest'\n  }\n}) }}",
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000010",
+      "name": "Facebook Job",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1140,
+        260
+      ],
+      "notes": "scraper_one~facebook-posts-search — $2.49/1000 result items.\n\nThis actor SEARCHES FOR POSTS BY KEYWORD. It does not take a page or profile. That is why Build Scrape Jobs constructs facebook jobs from brand_name + keywords instead of from agent-detected profiles.\n\nKeys confirmed from the published input schema: query (string, required), resultsCount (1-200), searchType ('top' or 'latest'), location, startDate, endDate.\n\nquery is a single string, not an array — one job per query."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({\n  actor_input: {\n    searchTerms: ['@' + $json.handle + ' -from:' + $json.handle],\n    maxItems: $json.max_items,\n    sort: 'Latest'\n  }\n}) }}",
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000011",
+      "name": "Twitter Job",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1140,
+        420
+      ],
+      "notes": "apidojo~tweet-scraper.\n\nKeys confirmed from the published input schema: searchTerms (array, Twitter advanced-search syntax), twitterHandles, startUrls, conversationIds, maxItems, sort ('Latest' | 'Top' | 'Latest + Top').\n\nUses searchTerms with '@handle -from:handle', NOT twitterHandles. twitterHandles returns the account's own timeline — that produced 800 records of pure corporate marketing copy. The mention search returns people talking TO and ABOUT the brand."
+    },
+    {
+      "parameters": {
+        "numberInputs": 4
+      },
+      "id": "a1000000-0000-4000-8000-000000000012",
+      "name": "Merge Jobs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1360,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.apify.com/v2/acts/{{ $json.actor_id }}/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.actor_input) }}",
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000013",
+      "name": "Apify — Run Actor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1580,
+        180
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_APIFY_HEADER_CREDENTIAL_ID",
+          "name": "Apify Bearer Token"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "notes": "fullResponse: true is LOAD-BEARING. Without it n8n splits the dataset array into one item per record and destroys the 1:1 job pairing that Normalize Records depends on. Output must be ONE item per job.\n\nHeader Auth credential: Name = Authorization, Value = Bearer <APIFY_TOKEN>.\n\nrun-sync-get-dataset-items hard-caps at 300s. For bigger scrapes switch to async: POST /v2/acts/{id}/runs, Wait, poll GET /v2/actor-runs/{runId}, then GET /v2/datasets/{defaultDatasetId}/items."
+    },
+    {
+      "parameters": {
+        "jsCode": "// One record per QUOTE, not per post. A post's comments are the customer voice;\n// the post itself is usually the brand talking.\n//\n// CRITICAL: text is copied verbatim. Nothing trims, cleans, sentence-cases, or\n// summarizes. The whole value of this pipeline is the customer's exact words.\n\nconst responses = $input.all();\nconst jobs = $('Merge Jobs').all();\nconst out = [];\nconst diag = [];\n\nif (responses.length !== jobs.length) {\n  throw new Error(\n    `Job/response count mismatch: ${jobs.length} jobs but ${responses.length} responses. ` +\n    'Turn ON \"Include Response Headers and Status\" in the Apify — Run Actor node options.'\n  );\n}\n\n// Allowlist where the output shape is known. Twitter and Instagram nest card\n// metadata, author objects and full retweet copies several levels deep — a\n// denylist never catches it all, and that is the 30x payload bloat.\nconst KEEP = {\n  twitter:   ['id','url','text','fullText','createdAt','lang','isReply','inReplyToId','conversationId','replyCount','retweetCount','likeCount','viewCount'],\n  reddit:    ['id','parsedId','url','title','body','username','createdAt','upVotes','numberOfComments','communityName','dataType'],\n};\n\n// For actors whose output shape is not yet confirmed (instagram-post-scraper,\n// facebook-posts-search), keep every top-level scalar and short string. Preserves\n// the evidence trail without the nested-media bloat.\nconst slimGeneric = (o) => {\n  const r = {};\n  for (const [k, v] of Object.entries(o)) {\n    if (v === null || v === undefined) continue;\n    if (typeof v === 'object') {\n      if (Array.isArray(v)) {\n        const scalars = v.filter((x) => typeof x !== 'object');\n        if (scalars.length) r[k] = scalars.slice(0, 30);\n      }\n      continue;\n    }\n    if (typeof v === 'string' && v.length > 2000) continue;\n    r[k] = v;\n  }\n  return r;\n};\n\nconst slim = (o, platform) => {\n  if (!o || typeof o !== 'object') return o;\n  const keys = KEEP[platform];\n  if (!keys) return slimGeneric(o);\n  const r = {};\n  for (const k of keys) {\n    const v = o[k];\n    if (v === undefined) continue;\n    if (Array.isArray(v)) r[k] = v.filter((x) => typeof x !== 'object');\n    else if (typeof v !== 'object') r[k] = v;\n  }\n  const handle = o.author?.userName ?? o.ownerUsername ?? o.username ?? o.author;\n  if (typeof handle === 'string') r.author_handle = handle;\n  return r;\n};\n\nfor (let i = 0; i < responses.length; i++) {\n  const job = jobs[i].json;\n  const platform = job.platform;\n  const payload = responses[i].json;\n  const label = `${platform ?? 'UNKNOWN'} (${job.handle || job.query || job.target_type || '?'})`;\n\n  // A billing or auth failure must never look like an empty result. This is how\n  // the reddit branch silently 403'd for an entire session.\n  const status = payload.statusCode;\n  if (status && status >= 300) {\n    const msg = payload.body?.error?.message ?? JSON.stringify(payload.body ?? {}).slice(0, 200);\n    diag.push(`${label}: HTTP ${status} — ${msg}`);\n    continue;\n  }\n\n  let records = payload.body ?? payload.data ?? payload;\n  if (!Array.isArray(records)) {\n    records = records && typeof records === 'object' ? [records] : [];\n  }\n\n  let posts = 0;\n  let comments = 0;\n\n  const emit = (o) => {\n    if (!String(o.text ?? '').trim()) return false;\n    out.push({\n      json: {\n        nucleus_id: job.nucleus_id,\n        nucleus_slug: job.nucleus_slug,\n        source_channel: platform,\n        content_type: o.content_type, // brand_post | competitor_post | audience_comment\n        source_url: o.url ?? '',\n        source_ref: String(o.ref ?? ''),\n        parent_ref: o.parent ?? null,\n        speaker: o.speaker ?? '',\n        published_at: o.published ?? null,\n        text: String(o.text), // verbatim — do not touch\n        target_type: job.target_type,\n        target_handle: job.handle || job.query || '',\n        raw_payload: slim(o.raw, platform),\n      },\n    });\n    return true;\n  };\n\n  // content_type is derived from WHO IS SPEAKING, not from the job's target_type.\n  //\n  // target_type is unreliable here: a twitter job against a 'competitor_profile'\n  // now runs a MENTION SEARCH ('@handle -from:handle'), so its results are people\n  // talking ABOUT the competitor — audience voice, not competitor copy. Deriving\n  // from target_type mislabelled 581 audience records in the 2026-08-13 run.\n  //\n  // Speaker-matching is self-correcting across every job shape: timelines, mention\n  // searches, keyword searches and comment threads all resolve correctly.\n  const targetHandle = String(job.handle || '').toLowerCase();\n  const spokenByTarget = (who) => {\n    const s = String(who || '').toLowerCase();\n    return !!s && !!targetHandle && s === targetHandle;\n  };\n  const classify = (who) =>\n    spokenByTarget(who)\n      ? (job.target_type === 'own_profile' ? 'brand_post' : 'competitor_post')\n      : 'audience_comment';\n\n  for (const r of records) {\n    if (!r || typeof r !== 'object') continue;\n\n    let postText = '', postAuthor = '', postUrl = '', postRef = '', postAt = null;\n    let commentList = [];\n\n    if (platform === 'instagram') {\n      postText = r.caption ?? r.text ?? '';\n      postAuthor = r.ownerUsername ?? r.username ?? '';\n      postUrl = r.url ?? r.postUrl ?? '';\n      postRef = r.id ?? r.shortCode ?? r.postId ?? postUrl;\n      postAt = r.timestamp ?? r.takenAt ?? null;\n      commentList = r.latestComments ?? r.comments ?? r.recentComments ?? [];\n    } else if (platform === 'facebook') {\n      postText = r.text ?? r.message ?? r.content ?? r.postText ?? '';\n      postAuthor = r.authorName ?? r.author?.name ?? r.user?.name ?? r.pageName ?? '';\n      postUrl = r.url ?? r.postUrl ?? r.link ?? '';\n      postRef = r.postId ?? r.id ?? postUrl;\n      postAt = r.date ?? r.time ?? r.publishedAt ?? r.timestamp ?? null;\n      commentList = r.comments ?? [];\n    } else if (platform === 'twitter') {\n      postText = r.text ?? r.fullText ?? r.full_text ?? '';\n      postAuthor = r.author?.userName ?? r.username ?? '';\n      postUrl = r.url ?? r.twitterUrl ?? '';\n      postRef = r.id ?? r.id_str ?? postUrl;\n      postAt = r.createdAt ?? r.created_at ?? null;\n      commentList = r.replies ?? [];\n    } else if (platform === 'reddit') {\n      // reddit-scraper-lite emits posts AND comments as separate dataset items.\n      // Comments carry `body`; posts carry `title` (+ optional body/selftext).\n      postText = r.body ?? r.selftext ?? r.text ?? r.title ?? '';\n      postAuthor = r.username ?? r.author ?? '';\n      postUrl = r.url ?? r.link ?? '';\n      postRef = r.id ?? r.parsedId ?? postUrl;\n      postAt = r.createdAt ?? r.created_utc ?? null;\n      commentList = r.comments ?? [];\n    }\n\n    if (emit({\n      content_type: classify(postAuthor),\n      text: postText, speaker: postAuthor, url: postUrl, ref: postRef,\n      published: postAt, raw: r,\n    })) posts++;\n\n    for (const c of commentList) {\n      if (!c || typeof c !== 'object') continue;\n      if (emit({\n        content_type: classify(c.ownerUsername ?? c.owner?.username ?? c.author ?? c.username),\n        text: c.text ?? c.body ?? c.comment ?? c.content ?? '',\n        speaker: c.ownerUsername ?? c.owner?.username ?? c.author ?? c.username ?? '',\n        url: c.url ?? postUrl,\n        ref: c.id ?? `${postRef}:${comments}`,\n        parent: String(postRef),\n        published: c.timestamp ?? c.createdAt ?? c.created_utc ?? null,\n        raw: c,\n      })) comments++;\n    }\n  }\n\n  diag.push(`${label}: ${records.length} in → ${posts} posts, ${comments} comments`);\n}\n\n// Print the per-job breakdown on EVERY run, not just failures. A silent green\n// node is how a 403 masqueraded as a working scrape for a whole session.\nconsole.log('\\n' + diag.join('\\n') + '\\n');\n\nif (!out.length) {\n  throw new Error('Normalize Records extracted 0 quotes.\\n' + diag.join('\\n'));\n}\n\nreturn out;\n"
+      },
+      "id": "a1000000-0000-4000-8000-000000000014",
+      "name": "Normalize Records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-text",
+              "leftValue": "={{ $json.text.trim().length }}",
+              "rightValue": 15,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000015",
+      "name": "Drop Empty / Trivial",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        2020,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "removeDuplicateInputItems",
+        "compare": "selectedFields",
+        "fieldsToCompare": "source_ref",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000016",
+      "name": "Dedupe Across Runs",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        180
+      ],
+      "notes": "DEV SETTING: currently dedupes within the current run only, so re-running the same fixture doesn't discard everything.\n\nBEFORE ACTIVATING, switch to:\n  Operation = Remove Items Processed in Previous Executions\n  Keep Items Where = Value Is New\n  Value to Dedupe On = {{ $json.source_ref }}\n  Scope = Workflow\n...which is what makes the weekly re-scrape cheap. To reset the store while testing, temporarily set Operation = Clear Deduplication History and execute the node."
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "mode": "all",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000001c",
+      "name": "Convert to File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        2460,
+        60
+      ],
+      "notes": "Mode MUST be \"All Items to One File\" — \"each item\" writes one Drive file per quote. Outputs binary in field `data`, which is what the Drive node expects."
+    },
+    {
+      "parameters": {
+        "name": "={{ $('Dedupe Across Runs').first().json.nucleus_slug }}-scrape-{{ $now.toFormat('yyyyLLdd-HHmmss') }}.json",
+        "driveId": {
+          "__rl": true,
+          "value": "0AMLRYE8trMvZUk9PVA",
+          "mode": "list",
+          "cachedResultName": "Web Scraper"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $('Create folder').first().json.id }}",
+          "mode": "id"
+        },
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000018",
+      "name": "Drive — Archive Raw",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2680,
+        60
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Main input MUST come from Convert to File (binary). Create folder is referenced by name only — never wire it into this node's input or it overwrites the binary.\n\nonError=continue: a Drive failure must never block the Supabase ingest."
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "records",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000017",
+      "name": "Aggregate Batch",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        2460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.N8N_BASE_URL }}/webhook/nucleus-gate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-gate-secret",
+              "value": "={{ $vars.NUCLEUS_GATE_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ nucleus_id: ($json.records && $json.records[0] && $json.records[0].nucleus_id) || $('Normalize Intake').first().json.client_slug, source: 'multi-platform-scrape', records: $json.records || [] }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000019",
+      "name": "Report market_intel → Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2680,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "disabled": true,
+      "notes": "DISABLED until the nucleus-ingest edge function is deployed. Re-enable then, and add Variables SUPABASE_URL / SUPABASE_ANON_KEY / NUCLEUS_SHARED_SECRET under Settings > Variables."
+    },
+    {
+      "parameters": {},
+      "id": "a1000000-0000-4000-8000-00000000001a",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "width": 420,
+        "height": 160,
+        "content": "## Routed through the gate\n\nThis used to POST straight to `nucleus-ingest`. It now reports to the **asset gate** instead, because the gate is what decides whether this was the last category outstanding and the Slack review card is due.\n\nThe payload shape is unchanged."
+      },
+      "id": "f551a6fc-7221-56f0-8579-0a0475a392d3",
+      "name": "Note — now gated",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook — Form Submitted": {
+      "main": [
+        [
+          {
+            "node": "Verify Shared Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Shared Secret": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202 Accepted": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake": {
+      "main": [
+        [
+          {
+            "node": "Fetch Client Site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Client Site": {
+      "main": [
+        [
+          {
+            "node": "Extract Candidate Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Candidate Links": {
+      "main": [
+        [
+          {
+            "node": "Create folder",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "AI Agent — Platform Detector",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent — Platform Detector",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Agent — Platform Detector",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "fetch_page": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent — Platform Detector",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent — Platform Detector": {
+      "main": [
+        [
+          {
+            "node": "Build Scrape Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Scrape Jobs": {
+      "main": [
+        [
+          {
+            "node": "Route By Platform",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route By Platform": {
+      "main": [
+        [
+          {
+            "node": "Reddit Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Instagram Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Facebook Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Twitter Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Reddit Job": {
+      "main": [
+        [
+          {
+            "node": "Merge Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instagram Job": {
+      "main": [
+        [
+          {
+            "node": "Merge Jobs",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Facebook Job": {
+      "main": [
+        [
+          {
+            "node": "Merge Jobs",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Twitter Job": {
+      "main": [
+        [
+          {
+            "node": "Merge Jobs",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Merge Jobs": {
+      "main": [
+        [
+          {
+            "node": "Apify — Run Actor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify — Run Actor": {
+      "main": [
+        [
+          {
+            "node": "Normalize Records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Records": {
+      "main": [
+        [
+          {
+            "node": "Drop Empty / Trivial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop Empty / Trivial": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Across Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Across Runs": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Aggregate Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Drive — Archive Raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Batch": {
+      "main": [
+        [
+          {
+            "node": "Report market_intel → Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report market_intel → Gate": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true
+  },
+  "pinData": {
+    "Webhook — Form Submitted": [
+      {
+        "json": {
+          "headers": {
+            "content-type": "application/json",
+            "x-nucleus-secret": "test-secret-123",
+            "user-agent": "nucleus-dispatch/1.0"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "nucleus_id": "11111111-2222-4333-8444-555555555555",
+            "nucleus_slug": "moses",
+            "submission_id": "99999999-8888-4777-8666-555555555555",
+            "client_label": "Anthropic",
+            "resources": {
+              "website": "https://www.anthropic.com/",
+              "other_urls": [
+                "https://claude.ai/",
+                "https://docs.claude.com/"
+              ],
+              "product_names": [
+                "Claude",
+                "Claude Code",
+                "Claude API"
+              ],
+              "category_terms": [
+                "AI assistant",
+                "LLM",
+                "AI coding tool",
+                "AI chatbot"
+              ],
+              "own_handles": {
+                "twitter": "AnthropicAI",
+                "instagram": "claudeai",
+                "facebook": "",
+                "youtube": ""
+              },
+              "own_subreddits": [
+                "ClaudeAI"
+              ],
+              "community_subreddits": [
+                "LocalLLaMA",
+                "singularity",
+                "artificial"
+              ],
+              "competitors": [
+                {
+                  "name": "OpenAI",
+                  "twitter": "OpenAI",
+                  "instagram": "",
+                  "subreddit": "OpenAI"
+                },
+                {
+                  "name": "Google Gemini",
+                  "twitter": "GeminiApp",
+                  "instagram": "",
+                  "subreddit": "Bard"
+                },
+                {
+                  "name": "Perplexity",
+                  "twitter": "perplexity_ai",
+                  "instagram": "",
+                  "subreddit": "perplexity_ai"
+                }
+              ],
+              "keyword_seeds": [
+                "Claude vs ChatGPT",
+                "switched from ChatGPT to Claude",
+                "Claude usage limits",
+                "Claude hit the limit again",
+                "is Claude Code worth it",
+                "cancelled my Claude subscription",
+                "Claude Pro worth the money",
+                "Claude keeps forgetting",
+                "Claude rate limit frustrating",
+                "best AI for writing",
+                "best AI for coding",
+                "Claude context window"
+              ],
+              "hashtags": [
+                "ClaudeAI",
+                "AnthropicAI",
+                "AIcoding"
+              ],
+              "forbidden_words": [
+                "cheap",
+                "guaranteed",
+                "revolutionary",
+                "game-changer"
+              ],
+              "founder_phrases": [
+                "It just gets what I mean",
+                "I stopped double-checking its work",
+                "It's like having a really good colleague"
+              ],
+              "social_handles_freetext": "Most of the real conversation happens on Reddit. People also compare us to ChatGPT constantly in Facebook groups for developers and writers."
+            }
+          },
+          "webhookUrl": "https://exaltisgroup.app.n8n.cloud/webhook/nucleus-scrape",
+          "executionMode": "test"
+        }
+      }
+    ]
+  },
+  "tags": []
+}

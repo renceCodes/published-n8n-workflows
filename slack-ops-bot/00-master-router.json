@@ -1,0 +1,697 @@
+{
+  "name": "Slack Ops Bot \u2014 00 Master Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-ops-bot",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "32a94561-148f-58c5-bfee-152e0b99a435",
+      "name": "Webhook \u2014 Slack Events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        300
+      ],
+      "notes": "Slack Event Subscriptions request URL. Give Slack the PRODUCTION url with a secret appended:  https://<n8n>/webhook/slack-ops-bot?k=<SLACK_WEBHOOK_KEY>\n\nSubscribe to bot event: app_mention. Scopes: app_mentions:read, chat:write, channels:history, groups:history, users:read, reactions:write, im:write.\n\nresponseMode=responseNode because Slack retries anything that does not get a 200 within 3 seconds \u2014 we answer first, then do the work.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "url-verif",
+              "leftValue": "={{ $json.body.type }}",
+              "rightValue": "url_verification",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ec56aa9e-992c-5e88-b884-530d192d663b",
+      "name": "Is URL Verification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -980,
+        300
+      ],
+      "notes": "Slack's one-time handshake when you save the request URL. It must be echoed back verbatim.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body.challenge }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "d579d411-79a5-5cac-9abf-6d0418fe4da5",
+      "name": "Respond Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -760,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "0444f690-651a-5c47-963f-1c4bd620d71e",
+      "name": "Ack 200 Immediately",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -760,
+        420
+      ],
+      "notes": "Ack BEFORE any thinking happens. Everything after this node runs with Slack no longer waiting, which is why the bot can take 20 seconds to answer without Slack retrying and triggering a duplicate reply.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Slack event guard + normalizer \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Everything that must be true before the bot is allowed to think is checked\n// here, and nothing downstream re-checks it.\nconst CFG = {\n  requireUrlKey: true,   // flip to false ONLY while debugging locally\n  maxSkewSeconds: 300,\n};\n\nconst v = (name) => { try { return $vars[name] || null; } catch (e) { return null; } };\n\nconst inp     = $input.first().json;\nconst body    = inp.body ?? {};\nconst headers = inp.headers ?? {};\nconst query   = inp.query ?? {};\n\n// 1. Shared secret on the request URL. n8n webhooks are public, and Slack will\n//    not send custom headers, so the query string is the only place a secret\n//    can live. Paste  <production-url>?k=<SLACK_WEBHOOK_KEY>  into Slack.\nif (CFG.requireUrlKey) {\n  const expected = v('SLACK_WEBHOOK_KEY');\n  if (!expected) {\n    throw new Error('Set the n8n variable SLACK_WEBHOOK_KEY, then give Slack the production webhook URL with ?k=<that value> appended.');\n  }\n  if (query.k !== expected) {\n    throw new Error('Rejected: ?k= on the request URL does not match SLACK_WEBHOOK_KEY.');\n  }\n}\n\n// 2. Workspace allowlist.\nconst expectedTeam = v('SLACK_TEAM_ID');\nif (expectedTeam && body.team_id && body.team_id !== expectedTeam) {\n  throw new Error(`Rejected: event from workspace ${body.team_id}, expected ${expectedTeam}.`);\n}\n\n// 3. Replay window.\nconst reqTs = Number(headers['x-slack-request-timestamp'] ?? 0);\nif (reqTs) {\n  const skew = Math.abs(Math.floor(Date.now() / 1000) - reqTs);\n  if (skew > CFG.maxSkewSeconds) {\n    throw new Error(`Rejected: Slack request timestamp is ${skew}s stale.`);\n  }\n}\n\nif (body.type !== 'event_callback') return [];\n\nconst ev        = body.event ?? {};\nconst botUserId = body.authorizations?.[0]?.user_id ?? null;\n\n// 4. Loop protection. A bot that answers its own messages will hammer Slack\n//    until it is rate-limited, so these four lines matter more than they look.\nif (ev.type !== 'app_mention') return [];\nif (ev.bot_id) return [];\nif (ev.subtype && ev.subtype !== 'file_share') return [];\nif (!ev.user) return [];\nif (botUserId && ev.user === botUserId) return [];\n\nconst rawText = String(ev.text ?? '');\n\n// Keep every OTHER person mentioned \u2014 \"task for <@U123>\" is how assignment\n// gets expressed, so the ID list is data, not noise.\nconst mentioned   = [...rawText.matchAll(/<@([A-Z0-9]+)(?:\\|[^>]*)?>/g)].map((m) => m[1]);\nconst targetUsers = [...new Set(mentioned.filter((u) => u !== botUserId))];\n\nlet text = rawText;\nif (botUserId) {\n  text = text.replace(new RegExp('<@' + botUserId + '(?:\\\\|[^>]*)?>', 'g'), ' ');\n} else {\n  text = text.replace(/^\\s*<@[A-Z0-9]+(?:\\|[^>]*)?>/, ' ');\n}\ntext = text\n  .replace(/<(https?:\\/\\/[^|>]+)\\|([^>]+)>/g, '$2 ($1)')  // <url|label> -> label (url)\n  .replace(/<(https?:\\/\\/[^>]+)>/g, '$1')\n  .replace(/<#([A-Z0-9]+)\\|([^>]*)>/g, '#$2')\n  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n  .replace(/[ \\t]+/g, ' ')\n  .trim();\n\nif (!text) return [];   // bare @mention with no instruction\n\nreturn [{\n  json: {\n    event_id:        body.event_id,\n    event_time:      body.event_time,\n    team_id:         body.team_id,\n    bot_user_id:     botUserId,\n    channel:         ev.channel,\n    channel_type:    ev.channel_type ?? null,\n    user:            ev.user,\n    message_ts:      ev.ts,\n    thread_ts:       ev.thread_ts ?? ev.ts,\n    is_thread_reply: Boolean(ev.thread_ts && ev.thread_ts !== ev.ts),\n    text,\n    raw_text:        rawText,\n    target_users:    targetUsers,\n  },\n}];\n"
+      },
+      "id": "e2e72eb0-9b90-536e-9917-26a3bd7b6c05",
+      "name": "Guard + Normalize Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -540,
+        420
+      ],
+      "notes": "Secret check, workspace allowlist, replay window, self-mention loop protection, and Slack markup unescaping. Returns [] for anything the bot should ignore \u2014 an empty return ends the branch silently, which is the correct behaviour for a bot event.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/slack_event_log",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation,resolution=ignore-duplicates"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event_id: $json.event_id, event_type: 'app_mention', channel_id: $json.channel, user_id: $json.user }) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "2b294708-6413-52d7-8f5d-a6644deeb393",
+      "name": "Claim Event (dedupe)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -320,
+        420
+      ],
+      "notes": "event_id is the primary key, so a Slack retry hits the conflict and resolution=ignore-duplicates returns an empty array instead of an error. This one node is what stops the bot from answering the same mention three times.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Slack redelivers an event up to 3 times if it does not get a 200 fast enough.\n// The insert above used  Prefer: resolution=ignore-duplicates,  so a redelivery\n// comes back with zero rows. Turning that into an empty return kills the branch\n// and the bot answers exactly once.\nconst rows = $input.all().filter((i) => i.json && i.json.event_id);\nif (!rows.length) {\n  return [];\n}\nreturn [{ json: $('Guard + Normalize Event').first().json }];\n"
+      },
+      "id": "f4e83c25-ad46-58c6-9b4e-d263c8db35dc",
+      "name": "Drop Duplicate Events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Today is {{ $json.today ?? $now.toISODate() }}.\nChannel: {{ $json.channel }}\nAsked by: <@{{ $json.user }}>\nOther people mentioned: {{ ($json.target_users || []).length ? $json.target_users.join(', ') : 'none' }}\nThis message is a reply inside an existing thread: {{ $json.is_thread_reply }}\n\nMESSAGE\n{{ $json.text }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are the router for a Slack operations bot. You do exactly one thing: label the user's message so the right workflow runs. You never answer the message itself.\n\nRouting rules that matter more than they look:\n- If the message hands out work (\"can you\", \"please\", \"@someone do X\", \"we need to\", \"action item\"), that is create_tasks \u2014 even if it also asks a question.\n- If it asks both to recap AND to list work, prefer summarize. The summariser includes the task table.\n- \"What's on my plate\", \"what's open\", \"show me the list\" is list_tasks, not summarize.\n- Only use answer_question when the user wants knowledge, policy, process, numbers or history \u2014 something a document could answer.\n- A bare greeting, a thank-you, or anything you cannot confidently label is help. Guessing wrong is worse than asking.\n\nNever invent a date. If the user did not state a period, leave relative_days, start_date and end_date null and let the workflow apply its default."
+            }
+          ]
+        }
+      },
+      "id": "ddbfc8ef-8bb6-5b97-8ed7-463d7d0ffa90",
+      "name": "Classify Intent",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        120,
+        420
+      ],
+      "notes": "Router only. Sonnet is deliberate here: it is called on every single mention.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-sonnet-5",
+          "cachedResultName": "claude-sonnet-5"
+        },
+        "options": {
+          "maxTokensToSample": 1024
+        }
+      },
+      "id": "2f1eda02-f257-5caa-87f7-deb4a47db3af",
+      "name": "Claude Sonnet 5 \u2014 Router",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        100,
+        640
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_ANTHROPIC_CRED_ID",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"intent\",\n    \"scope\",\n    \"status_filter\",\n    \"question\",\n    \"reasoning\"\n  ],\n  \"properties\": {\n    \"intent\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"answer_question\",\n        \"create_tasks\",\n        \"summarize\",\n        \"list_tasks\",\n        \"help\"\n      ],\n      \"description\": \"answer_question = wants information from the company knowledge base. create_tasks = is handing out work that should become Notion task(s). summarize = wants a recap of a thread, a channel period, or the tasks in a period. list_tasks = wants the current task list / what is open, with no recap of discussion. help = greeting, thanks, unclear, or asking what the bot can do.\"\n    },\n    \"scope\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"thread\",\n        \"channel\"\n      ],\n      \"description\": \"thread if the request is about THIS conversation ('this thread', 'the above', 'what we just discussed'); channel if it is about a period of channel history.\"\n    },\n    \"relative_days\": {\n      \"type\": [\n        \"number\",\n        \"null\"\n      ],\n      \"description\": \"How many days back the user is asking about, when they said it relatively. 'last two weeks' = 14, 'this week' = 7, 'yesterday' = 1, 'last month' = 30. null if they gave explicit dates or no period at all.\"\n    },\n    \"start_date\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"YYYY-MM-DD, only if the user named an explicit start date. Otherwise null.\"\n    },\n    \"end_date\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"YYYY-MM-DD, only if the user named an explicit end date. Otherwise null.\"\n    },\n    \"assignee_hint\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"Who the request is about, if anyone: a Slack user ID like U01ABCDEF taken verbatim from a <@...> mention, or a bare name/handle. 'me' if they said me/my/mine. null otherwise.\"\n    },\n    \"status_filter\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"open\",\n        \"all\",\n        \"done\"\n      ],\n      \"description\": \"open = not-yet-done work (the default). done = only completed. all = no status filter.\"\n    },\n    \"question\": {\n      \"type\": \"string\",\n      \"description\": \"The user's request restated as one self-contained sentence, with pronouns resolved. Never empty.\"\n    },\n    \"reasoning\": {\n      \"type\": \"string\",\n      \"description\": \"One short clause on why this intent. Used for debugging, never shown to the user.\"\n    }\n  }\n}"
+      },
+      "id": "a52e6a86-c49b-531f-abe5-61d8f1ebe042",
+      "name": "Intent Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        260,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Turn the classifier's answer into a concrete, fully-resolved job \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Date arithmetic is done HERE, never by the model. LLMs are unreliable at\n// \"two weeks ago\" and a silently wrong range makes a summary look complete\n// while it quietly omits half the period.\nconst TZ = (() => { try { return $vars.BOT_TZ || 'America/New_York'; } catch (e) { return 'America/New_York'; } })();\n\nconst ev  = $('Drop Duplicate Events').first().json;\nconst cls = $input.first().json.output ?? {};\n\nconst today = DateTime.now().setZone(TZ).startOf('day');\n\nconst isDate = (s) => typeof s === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(s);\n\nlet start = null;\nlet end   = null;\n\nif (isDate(cls.start_date)) start = DateTime.fromISO(cls.start_date, { zone: TZ }).startOf('day');\nif (isDate(cls.end_date))   end   = DateTime.fromISO(cls.end_date,   { zone: TZ }).endOf('day');\n\nif (!start && Number.isFinite(cls.relative_days) && cls.relative_days > 0) {\n  start = today.minus({ days: Math.round(cls.relative_days) });\n}\n\n// A summary with no stated period defaults to 14 days rather than \"everything\" \u2014\n// unbounded conversations.history on a busy channel is a rate-limit incident.\nif (!start && (cls.intent === 'summarize' || cls.intent === 'list_tasks')) {\n  start = today.minus({ days: 14 });\n}\nif (start && !end) end = today.endOf('day');\n\nconst scope = cls.scope === 'thread' || ev.is_thread_reply ? 'thread' : 'channel';\n\nconst intents = ['answer_question', 'create_tasks', 'summarize', 'list_tasks', 'help'];\nconst intent  = intents.includes(cls.intent) ? cls.intent : 'help';\n\nreturn [{\n  json: {\n    ...ev,\n    intent,\n    scope,\n    question:      String(cls.question || ev.text),\n    assignee_hint: cls.assignee_hint || null,\n    status_filter: ['open', 'all', 'done'].includes(cls.status_filter) ? cls.status_filter : 'open',\n    range_start:      start ? start.toISO() : null,\n    range_end:        end   ? end.toISO()   : null,\n    range_start_date: start ? start.toISODate() : null,\n    range_end_date:   end   ? end.toISODate()   : null,\n    slack_oldest:     start ? String(Math.floor(start.toSeconds())) : null,\n    slack_latest:     end   ? String(Math.floor(end.toSeconds()))   : null,\n    today:            today.toISODate(),\n    tz:               TZ,\n    classifier_reasoning: cls.reasoning || null,\n  },\n}];\n"
+      },
+      "id": "4f58e5e2-1213-505f-989b-354caf9f5dab",
+      "name": "Resolve Intent + Date Range",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        420
+      ],
+      "notes": "All date arithmetic happens here in Luxon, never in the model. Also applies the 14-day default so an unqualified 'summarise' cannot turn into an unbounded conversations.history sweep.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "i-ans",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "answer_question",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "answer"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "i-task",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "create_tasks",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create tasks"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "i-sum",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "summarize",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "summarize"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "i-list",
+                    "leftValue": "={{ $json.intent }}",
+                    "rightValue": "list_tasks",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "list tasks"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "help"
+        }
+      },
+      "id": "9a143308-f059-54f2-aa08-17915b2946a3",
+      "name": "Switch \u2014 Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        620,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WF_ID_01_ANSWER",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "6f41333c-635a-507b-a756-b90ba1a1a109",
+      "name": "Run \u2192 01 Answer Question",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        120
+      ],
+      "notes": "Paste the sub-workflow's ID here (it is in the sub-workflow's URL after /workflow/).\n\nwaitForSubWorkflow=false on purpose: the sub-workflow posts its own Slack reply, so the router does not need to wait, and a sub-workflow failure shows up as its own execution instead of being buried in the router's.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WF_ID_02_TASKS",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "ca154ff2-f4eb-5c3e-86a1-a769df46baad",
+      "name": "Run \u2192 02 Create Tasks",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        280
+      ],
+      "notes": "Paste the sub-workflow's ID here (it is in the sub-workflow's URL after /workflow/).\n\nwaitForSubWorkflow=false on purpose: the sub-workflow posts its own Slack reply, so the router does not need to wait, and a sub-workflow failure shows up as its own execution instead of being buried in the router's.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WF_ID_03_SUMMARIZE",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "184357be-b7c1-5839-8a7d-33f069de9943",
+      "name": "Run \u2192 03 Summarize",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        440
+      ],
+      "notes": "Paste the sub-workflow's ID here (it is in the sub-workflow's URL after /workflow/).\n\nwaitForSubWorkflow=false on purpose: the sub-workflow posts its own Slack reply, so the router does not need to wait, and a sub-workflow failure shows up as its own execution instead of being buried in the router's.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WF_ID_04_LIST",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "c591561a-6289-5d6e-a1a7-bfa904cac1cc",
+      "name": "Run \u2192 04 List Tasks",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        600
+      ],
+      "notes": "Paste the sub-workflow's ID here (it is in the sub-workflow's URL after /workflow/).\n\nwaitForSubWorkflow=false on purpose: the sub-workflow posts its own Slack reply, so the router does not need to wait, and a sub-workflow failure shows up as its own execution instead of being buried in the router's.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst L = [];\nL.push(\"Not sure what you're after, so here's what I can do:\");\nL.push('');\nL.push('\u2022 *Answer questions* from the company knowledge base');\nL.push('    `@OpsBot what is our refund policy?`');\nL.push('\u2022 *Create Notion tasks* and assign them');\nL.push('    `@OpsBot task for <@U01ABCDEF>: rebuild the pricing page, due Friday`');\nL.push('\u2022 *Summarise a thread*');\nL.push('    reply in the thread with `@OpsBot summarise this`');\nL.push('\u2022 *Review a period* \u2014 chronological, with anything not confirmed done flagged');\nL.push('    `@OpsBot summarise tasks for the last two weeks`');\nL.push('\u2022 *List open work*');\nL.push(\"    `@OpsBot what's open for <@U01ABCDEF>?`\");\nL.push('');\nL.push('I also DM whoever owns a task the day before it is due, and daily once it is overdue.');\nreturn [{ json: { slack_text: L.join('\\n') } }];\n"
+      },
+      "id": "e0e9f032-dcaf-52bb-bb47-cc5e71a91139",
+      "name": "Build Help Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Resolve Intent + Date Range').first().json.channel, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Resolve Intent + Date Range').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "da142e21-dfe3-59ba-b44d-ea5b1510bae1",
+      "name": "Slack \u2014 Post Help",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        780
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Switch \u2014 Intent": {
+      "main": [
+        [
+          {
+            "node": "Run \u2192 01 Answer Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run \u2192 02 Create Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run \u2192 03 Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run \u2192 04 List Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Help Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook \u2014 Slack Events": {
+      "main": [
+        [
+          {
+            "node": "Is URL Verification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is URL Verification?": {
+      "main": [
+        [
+          {
+            "node": "Respond Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ack 200 Immediately",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack 200 Immediately": {
+      "main": [
+        [
+          {
+            "node": "Guard + Normalize Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard + Normalize Event": {
+      "main": [
+        [
+          {
+            "node": "Claim Event (dedupe)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Event (dedupe)": {
+      "main": [
+        [
+          {
+            "node": "Drop Duplicate Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop Duplicate Events": {
+      "main": [
+        [
+          {
+            "node": "Classify Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Sonnet 5 \u2014 Router": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Classify Intent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intent Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Classify Intent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Intent": {
+      "main": [
+        [
+          {
+            "node": "Resolve Intent + Date Range",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Intent + Date Range": {
+      "main": [
+        [
+          {
+            "node": "Switch \u2014 Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Help Text": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Post Help",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

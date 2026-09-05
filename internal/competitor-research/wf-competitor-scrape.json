@@ -1,0 +1,410 @@
+{
+  "name": "WF-Competitor-Scrape",
+  "nodes": [
+    {
+      "id": "wh-1",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-competitor-scrape",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "code-parse",
+      "name": "Parse & Preserve",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Parse body.Competitors; preserve ALL other fields dynamically under submission_data.\nconst body = $json.body || $json;\nconst raw = String(body.Competitors ?? '').trim();\nconst submission_data = {};\nfor (const [k, v] of Object.entries(body)) {\n  if (k !== 'Competitors') submission_data[k] = v;\n}\nconst competitors = [];\nif (raw) {\n  const parts = raw.split(/[\\n;,]+/).map(p => p.trim()).filter(Boolean);\n  for (const part of parts) {\n    const urlMatch = part.match(/(https?:\\/\\/[^\\s,;]+|(?:www\\.)?[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+(?:\\/[^\\s,;]*)?)/i);\n    let url = urlMatch ? urlMatch[0].replace(/[).,;]+$/, '') : null;\n    let name = part.replace(urlMatch ? urlMatch[0] : '', '').replace(/[:\\-|]+\\s*$/, '').replace(/^[:\\-|]+\\s*/, '').trim();\n    let url_derived = false;\n    if (!name && url) {\n      name = url.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[/.]/)[0];\n    }\n    if (!url && name) {\n      url = 'https://' + name.toLowerCase().replace(/[^a-z0-9]/g, '') + '.com';\n      url_derived = true;\n    }\n    if (!url) continue;\n    if (!/^https?:\\/\\//i.test(url)) url = 'https://' + url;\n    let domain = '';\n    try { domain = new URL(url).hostname.replace(/^www\\./, ''); } catch (e) { continue; }\n    competitors.push({ name: name || domain, url, domain, url_derived });\n  }\n}\n// Dedupe by domain\nconst seen = new Set();\nconst unique = competitors.filter(c => !seen.has(c.domain) && seen.add(c.domain));\nreturn [{ json: { competitors: unique, has_competitors: unique.length > 0, submission_data } }];"
+      }
+    },
+    {
+      "id": "if-1",
+      "name": "Has Competitors?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.has_competitors }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-skip",
+      "name": "Respond — Skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'skipped', reason: 'No competitors provided', submission_id: $json.submission_data.contact_id || $json.submission_data.email || null }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "code-split",
+      "name": "Split Competitors to Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per competitor + a normalized url_key for the Merge join.\nconst p = $('Parse & Preserve').first().json;\nconst norm = u => String(u || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/+$/, '');\nreturn p.competitors.map(c => ({ json: { ...c, url_key: norm(c.url) } }));"
+      }
+    },
+    {
+      "id": "http-apify",
+      "name": "Apify — Website Content Crawler",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        60
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~website-content-crawler/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "120"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ startUrls: $('Parse & Preserve').first().json.competitors.map(c => ({ url: c.url })), maxCrawlPages: $('Parse & Preserve').first().json.competitors.length, maxCrawlDepth: 0, crawlerType: 'cheerio', maxResults: $('Parse & Preserve').first().json.competitors.length }) }}",
+        "options": {
+          "timeout": 130000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURE_ME_APIFY",
+          "name": "Apify API (Header Auth)"
+        }
+      }
+    },
+    {
+      "id": "code-norm-apify",
+      "name": "Normalize Apify Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        60
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Flatten crawler output to { url_key, apify_data } for the Merge join.\nconst norm = u => String(u || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/+$/, '');\nconst out = [];\nfor (const i of $input.all()) {\n  const j = i.json;\n  if (j.error) continue; // whole-run failure handled in Final Assembly via missing apify_data\n  const src = j.url || j.loadedUrl || (j.crawl && j.crawl.loadedUrl) || '';\n  if (!src) continue;\n  out.push({ json: {\n    url_key: norm(src),\n    apify_data: {\n      page_title: (j.metadata && j.metadata.title) || null,\n      meta_description: (j.metadata && j.metadata.description) || null,\n      text_excerpt: String(j.text || '').slice(0, 2000),\n      source_url: src\n    }\n  } });\n}\nreturn out.length ? out : [{ json: { url_key: '__no_results__' } }];"
+      }
+    },
+    {
+      "id": "merge-1",
+      "name": "Merge Apify → Competitors",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1100,
+        -30
+      ],
+      "parameters": {
+        "mode": "combine",
+        "advanced": false,
+        "fieldsToMatchString": "url_key",
+        "joinMode": "enrichInput1",
+        "options": {}
+      }
+    },
+    {
+      "id": "loop-1",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        -30
+      ],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+    {
+      "id": "http-jina",
+      "name": "Jina — Fetch Rendered HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        90
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://r.jina.ai/' + $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Return-Format",
+              "value": "html"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 45000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "CONFIGURE_ME_JINA",
+          "name": "Jina AI (Header Auth)"
+        }
+      }
+    },
+    {
+      "id": "code-deep",
+      "name": "Deep Scrape Extract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        90
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Parse rendered HTML per competitor. Heuristic extraction — tolerant, never throws.\nconst comp = { ...$('Loop Over Items').item.json };\nconst resp = $input.first().json;\nconst html = typeof resp.data === 'string' ? resp.data : (typeof resp.body === 'string' ? resp.body : '');\nconst failed = !!resp.error || html.length < 100;\n\nconst strip = s => String(s || '')\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nlet deep = null;\nif (!failed) {\n  const text = strip(html);\n  const get = re => { const m = html.match(re); return m ? strip(m[1]) : null; };\n\n  const page_title = get(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n  const meta_description = get(/<meta[^>]+name=[\"']description[\"'][^>]*content=[\"']([^\"']*)[\"']/i)\n    || get(/<meta[^>]+content=[\"']([^\"']*)[\"'][^>]*name=[\"']description[\"']/i);\n\n  const headings = [];\n  const hRe = /<h[12][^>]*>([\\s\\S]*?)<\\/h[12]>/gi; let hm;\n  while ((hm = hRe.exec(html)) && headings.length < 12) { const t = strip(hm[1]); if (t) headings.push(t); }\n\n  const aboutIdx = text.search(/about us|who we are|our story/i);\n  const about_text = aboutIdx >= 0 ? text.slice(aboutIdx, aboutIdx + 500) : text.slice(0, 500);\n\n  const links = [];\n  const aRe = /<a[^>]+href=[\"']([^\"'#]+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi; let am;\n  while ((am = aRe.exec(html)) && links.length < 300) { links.push({ url: am[1], text: strip(am[2]).slice(0, 80) }); }\n\n  const social_links = {};\n  const platforms = [['facebook','facebook.com'],['linkedin','linkedin.com'],['twitter','twitter.com'],['x','x.com/'],['instagram','instagram.com'],['youtube','youtube.com']];\n  for (const [platform, pat] of platforms) {\n    const hit = links.find(l => l.url.toLowerCase().includes(pat));\n    if (hit) social_links[platform] = hit.url;\n  }\n\n  let services = links.filter(l => /service|what we do|solution|offering/i.test(l.url + ' ' + l.text)).map(l => l.text).filter(Boolean);\n  if (!services.length) {\n    const svcIdx = html.search(/services|what we do|solutions/i);\n    if (svcIdx >= 0) {\n      const chunk = html.slice(svcIdx, svcIdx + 5000);\n      const liRe = /<li[^>]*>([\\s\\S]*?)<\\/li>/gi; let lm;\n      while ((lm = liRe.exec(chunk)) && services.length < 15) { const t = strip(lm[1]); if (t && t.length < 100) services.push(t); }\n    }\n  }\n\n  let logo_url = null;\n  const headerM = html.match(/<header[\\s\\S]*?<\\/header>/i);\n  const logoM = (headerM ? headerM[0] : '').match(/<img[^>]+src=[\"']([^\"']+)[\"']/i)\n    || html.match(/<img[^>]*(?:class|id)=[\"'][^\"']*logo[^\"']*[\"'][^>]*src=[\"']([^\"']+)[\"']/i);\n  if (logoM) logo_url = logoM[1];\n\n  let primary_nav_links = [];\n  const navM = html.match(/<nav[\\s\\S]*?<\\/nav>/i);\n  if (navM) {\n    const nRe = /<a[^>]+href=[\"']([^\"'#]+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi; let nm;\n    while ((nm = nRe.exec(navM[0])) && primary_nav_links.length < 20) { const t = strip(nm[2]); if (t) primary_nav_links.push({ text: t, url: nm[1] }); }\n  }\n\n  const phone_numbers = [...new Set((text.match(/(\\+?\\d{1,3}[-.\\s]?)?\\(?\\d{3}\\)?[-.\\s]?\\d{3}[-.\\s]?\\d{4}/g) || []).map(s => s.trim()))].slice(0, 5);\n  const email_addresses = [...new Set(text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/g) || [])].filter(e => !/\\.(png|jpg|jpeg|svg|webp|gif)$/i.test(e)).slice(0, 10);\n\n  deep = { page_title, meta_description, headings, about_text, services: [...new Set(services)].slice(0, 15), phone_numbers, email_addresses, social_links, logo_url, primary_nav_links };\n}\n\nconst out = { ...comp, scrape_status: failed ? 'failed' : 'success', scraped_at: new Date().toISOString(), deep_scrape: deep };\nif (failed) out.error = String((resp.error && resp.error.message) || resp.error || 'empty or unreachable page');\nreturn [{ json: out }];"
+      }
+    },
+    {
+      "id": "code-final",
+      "name": "Final Assembly",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Combine everything. Failed competitors stay included with scrape_status: 'failed'.\nconst items = $input.all().map(i => i.json).filter(j => j.url_key !== '__no_results__');\nconst parse = $('Parse & Preserve').first().json;\nconst errors = [];\nfor (const c of items) {\n  if (c.scrape_status === 'failed') errors.push({ competitor: c.name, url: c.url, error: c.error || 'fetch failed' });\n  if (!c.apify_data) errors.push({ competitor: c.name, url: c.url, warning: 'no Apify result matched this URL (crawl failure, redirect, or run timeout — partial data returned)' });\n}\nconst competitors = items.map(({ url_key, ...rest }) => rest);\nreturn [{ json: { status: 'success', submission_data: parse.submission_data, competitors, errors } }];"
+      }
+    },
+    {
+      "id": "respond-ok",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        -160
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse & Preserve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Preserve": {
+      "main": [
+        [
+          {
+            "node": "Has Competitors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Competitors?": {
+      "main": [
+        [
+          {
+            "node": "Split Competitors to Items",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Apify — Website Content Crawler",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Competitors to Items": {
+      "main": [
+        [
+          {
+            "node": "Merge Apify → Competitors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify — Website Content Crawler": {
+      "main": [
+        [
+          {
+            "node": "Normalize Apify Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Apify Results": {
+      "main": [
+        [
+          {
+            "node": "Merge Apify → Competitors",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Apify → Competitors": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Final Assembly",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Jina — Fetch Rendered HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jina — Fetch Rendered HTML": {
+      "main": [
+        [
+          {
+            "node": "Deep Scrape Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deep Scrape Extract": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Assembly": {
+      "main": [
+        [
+          {
+            "node": "Respond — Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,262 @@
+{
+  "name": "Slack Ops Bot \u2014 04 List Tasks",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "e464f8fc-0122-5a20-bd03-90dd7048f183",
+      "name": "When Called by Router",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/people?select=*&limit=500",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "81b2e685-7ec5-50b3-94a3-b177695341c2",
+      "name": "People Roster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Resolve who / what the user is asking for, then build the query \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  db:       v('NOTION_TASKS_DB_ID', 'REPLACE_NOTION_TASKS_DB_ID'),\n  due:      v('NOTION_PROP_DUE', 'Due'),\n  assignee: v('NOTION_PROP_ASSIGNEE', 'Assignee'),\n};\n\nconst ev     = $('When Called by Router').first().json;\nconst people = $input.first().json?.body ?? [];\nconst TZ     = ev.tz || 'America/New_York';\nconst today  = DateTime.now().setZone(TZ).startOf('day');\n\n// \u2500\u2500 Who? \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst hint = String(ev.assignee_hint || '').trim();\nlet person = null;\nlet scopeLabel = 'everyone';\n\nif (/^(me|my|mine|myself)$/i.test(hint) || (!hint && /\\b(my|me|mine)\\b/i.test(ev.question || ''))) {\n  person = people.find((p) => p.slack_user_id === ev.user) || null;\n  scopeLabel = person ? 'you' : 'you (but you are not in the people table)';\n} else if (/^U[A-Z0-9]{5,}$/.test(hint)) {\n  person = people.find((p) => p.slack_user_id === hint) || null;\n  scopeLabel = person ? (person.full_name || person.slack_handle) : hint;\n} else if (hint) {\n  const h = hint.toLowerCase().replace(/^@/, '');\n  person = people.find((p) =>\n    (p.slack_handle || '').toLowerCase() === h ||\n    (p.full_name || '').toLowerCase() === h ||\n    (p.full_name || '').toLowerCase().split(' ')[0] === h) || null;\n  scopeLabel = person ? (person.full_name || person.slack_handle) : hint;\n} else if (ev.target_users?.length) {\n  person = people.find((p) => p.slack_user_id === ev.target_users[0]) || null;\n  scopeLabel = person ? (person.full_name || person.slack_handle) : ev.target_users[0];\n}\n\n// \u2500\u2500 Filter \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Notion cannot filter on a Person by Slack ID, so the person filter is only\n// applied when we actually hold their notion_user_id; otherwise we pull the\n// list and filter in code below. Either way the answer is correct.\nconst and = [];\nif (person?.notion_user_id) {\n  and.push({ property: PROPS.assignee, people: { contains: person.notion_user_id } });\n}\nif (ev.range_start_date && ev.range_end_date) {\n  and.push({ or: [\n    { and: [\n      { property: PROPS.due, date: { on_or_after: ev.range_start_date } },\n      { property: PROPS.due, date: { on_or_before: ev.range_end_date } },\n    ] },\n    { property: PROPS.due, date: { before: today.toISODate() } },\n    { property: PROPS.due, date: { is_empty: true } },\n  ] });\n}\n\nreturn [{\n  json: {\n    ...ev,\n    notion_db: PROPS.db,\n    filter_person_slack: person?.slack_user_id ?? null,\n    filter_person_notion: person?.notion_user_id ?? null,\n    filter_unresolved: Boolean(hint) && !person,\n    scope_label: scopeLabel,\n    people,\n    notion_query: {\n      ...(and.length ? { filter: and.length === 1 ? and[0] : { and } } : {}),\n      sorts: [{ property: PROPS.due, direction: 'ascending' }],\n      page_size: 100,\n    },\n  },\n}];\n"
+      },
+      "id": "1dac6339-2672-5054-a386-40b95cf3816c",
+      "name": "Build Notion Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -740,
+        300
+      ],
+      "notes": "Resolves 'me', a <@U\u2026> mention, a @handle or a first name against the people table.\n\nIf the person has no notion_user_id we cannot filter server-side, so the query runs unfiltered and the filter is applied in code afterwards \u2014 and the reply says so rather than pretending the list is authoritative.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $json.notion_db }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notion_query) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "start_cursor",
+                    "value": "={{ $response.body.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.has_more }}",
+              "limitPagesFetched": true,
+              "maxRequestCount": 5
+            }
+          }
+        }
+      },
+      "id": "bc20fa51-2224-51d3-acb6-bfa74d514f4d",
+      "name": "Notion \u2014 Query Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -520,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_NOTION_CRED_ID",
+          "name": "Notion Internal Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Render the task list \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  assignee: v('NOTION_PROP_ASSIGNEE', 'Assignee'),\n  due:      v('NOTION_PROP_DUE', 'Due'),\n  status:   v('NOTION_PROP_STATUS', 'Status'),\n  priority: v('NOTION_PROP_PRIORITY', 'Priority'),\n};\nconst DONE_WORDS = ['done', 'complete', 'completed', 'shipped', 'closed', 'archived', 'cancelled', 'canceled', 'live'];\nconst MAX_ROWS = 40;\n\nconst ctx    = $('Build Notion Query').first().json;\nconst people = ctx.people ?? [];\nconst rows   = $input.all().flatMap((i) => Array.isArray(i.json?.results) ? i.json.results : []);\nconst err    = $input.all().map((i) => i.json?.message).find(Boolean) ?? null;\n\nconst TZ    = ctx.tz || 'America/New_York';\nconst today = DateTime.now().setZone(TZ).startOf('day');\nconst byNotionId = new Map(people.filter((p) => p.notion_user_id).map((p) => [p.notion_user_id, p]));\n\nconst titleOf = (props) => {\n  const key = Object.keys(props).find((k) => props[k]?.type === 'title');\n  return ((key ? props[key].title : []) || []).map((t) => t.plain_text ?? '').join('').trim();\n};\nconst statusOf = (props) => {\n  const p = props[PROPS.status];\n  if (!p) return null;\n  if (p.status?.name) return p.status.name;\n  if (p.select?.name) return p.select.name;\n  if (typeof p.checkbox === 'boolean') return p.checkbox ? 'Done' : 'Not started';\n  return null;\n};\nconst isDone = (s) => Boolean(s) && DONE_WORDS.some((w) => s.toLowerCase().includes(w));\n\nlet tasks = rows.filter((r) => r?.id).map((r) => {\n  const props = r.properties ?? {};\n  const status = statusOf(props);\n  const due = props[PROPS.due]?.date?.start ?? null;\n  const owners = props[PROPS.assignee]?.people ?? [];\n  return {\n    id: r.id,\n    url: r.url ?? null,\n    title: titleOf(props) || '(untitled)',\n    status: status ?? 'unknown',\n    done: isDone(status),\n    due,\n    priority: props[PROPS.priority]?.select?.name ?? null,\n    owner_slack: owners.map((u) => byNotionId.get(u.id)?.slack_user_id).filter(Boolean),\n    owner_names: owners.map((u) => byNotionId.get(u.id)?.full_name || byNotionId.get(u.id)?.slack_handle || u.name || 'unknown'),\n  };\n});\n\n// Person filter we could not push into Notion (no notion_user_id on file).\nif (ctx.filter_person_slack && !ctx.filter_person_notion) {\n  tasks = tasks.filter((t) => t.owner_slack.includes(ctx.filter_person_slack));\n}\nif (ctx.status_filter === 'open') tasks = tasks.filter((t) => !t.done);\nif (ctx.status_filter === 'done') tasks = tasks.filter((t) => t.done);\n\n// Oldest deadline first; undated work last, because it is the least actionable\n// and the most likely to be forgotten \u2014 it gets its own callout instead.\ntasks.sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));\n\nconst overdue = tasks.filter((t) => !t.done && t.due && t.due < today.toISODate());\nconst undated = tasks.filter((t) => !t.done && !t.due);\nconst fmt = (iso) => iso ? DateTime.fromISO(iso, { zone: TZ }).toFormat('LLL d') : 'no date';\n\nconst L = [];\nL.push(`*${ctx.status_filter === 'done' ? 'Completed' : 'Open'} tasks \u2014 ${ctx.scope_label}*`);\nconst meta = [`${tasks.length} task${tasks.length === 1 ? '' : 's'}`];\nif (overdue.length) meta.push(`*${overdue.length} overdue*`);\nif (undated.length) meta.push(`${undated.length} with no due date`);\nL.push(`_${meta.join(' \u00b7 ')}_`);\nL.push('');\n\nif (!tasks.length) {\n  L.push(err ? `Could not read Notion: \\`${String(err).slice(0, 200)}\\`` : 'Nothing matches. Either it is all done, or nothing has been written down yet.');\n} else {\n  tasks.slice(0, MAX_ROWS).forEach((t) => {\n    const od = !t.done && t.due && t.due < today.toISODate();\n    const icon = t.done ? '\u2705' : od ? '\ud83d\udd34' : t.due ? '\ud83d\udfe1' : '\u26aa';\n    const who = t.owner_names.length ? t.owner_names.join(', ') : '_unassigned_';\n    const link = t.url ? `<${t.url}|${t.title}>` : t.title;\n    let row = `${icon} ${link} \u2014 ${who} \u00b7 ${fmt(t.due)}`;\n    if (od) {\n      const d = Math.floor(today.diff(DateTime.fromISO(t.due, { zone: TZ }), 'days').days);\n      row += ` \u00b7 *${d}d late*`;\n    }\n    if (t.priority === 'High') row += ' \u00b7 \ud83d\udd3aHigh';\n    L.push(row);\n  });\n  if (tasks.length > MAX_ROWS) L.push(`_\u2026and ${tasks.length - MAX_ROWS} more_`);\n}\n\nconst caveats = [];\nif (ctx.filter_unresolved) caveats.push(`I could not match \"${ctx.assignee_hint}\" to anyone in the people table, so this list is everyone`);\nif (ctx.filter_person_slack && !ctx.filter_person_notion) caveats.push('that person has no notion_user_id on file, so this was filtered after the fact and may be incomplete');\nif (err) caveats.push(`Notion error: \\`${String(err).slice(0, 120)}\\``);\nif (undated.length) caveats.push(`${undated.length} task${undated.length === 1 ? '' : 's'} have no due date and will never trigger a reminder`);\nif (caveats.length) { L.push(''); L.push(`_\u26a0\ufe0f ${caveats.join(' \u00b7 ')}_`); }\n\nreturn [{ json: { slack_text: L.join('\\n'), total: tasks.length, overdue: overdue.length } }];\n"
+      },
+      "id": "785d3ac1-58cd-58fa-b549-3b31c9d0e934",
+      "name": "Format Task List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        300
+      ],
+      "notes": "Oldest due date first, overdue counted in days, undated work called out separately because it can never trigger a reminder.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Build Notion Query').first().json.channel, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Build Notion Query').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "db6a19d8-921c-593f-af8a-3a0368f8c061",
+      "name": "Slack \u2014 Post Task List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        300
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "When Called by Router": {
+      "main": [
+        [
+          {
+            "node": "People Roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People Roster": {
+      "main": [
+        [
+          {
+            "node": "Build Notion Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notion Query": {
+      "main": [
+        [
+          {
+            "node": "Notion \u2014 Query Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion \u2014 Query Tasks": {
+      "main": [
+        [
+          {
+            "node": "Format Task List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Task List": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Post Task List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

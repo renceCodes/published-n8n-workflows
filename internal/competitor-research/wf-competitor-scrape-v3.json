@@ -1,0 +1,652 @@
+{
+  "name": "WF-Competitor-Scrape v3",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "8a80564c-e161-4208-8352-fddb7fcb794c",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -1760,
+        400
+      ],
+      "webhookId": "8a80564c-e161-4208-8352-fddb7fcb794c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- 1. Locate the webhook body ----\nconst root = ($json.body && typeof $json.body === 'object') ? $json.body : $json;\n\n// ---- 2. Flatten payload to a single level ----\nfunction flatten(obj, out, depth) {\n  if (!obj || typeof obj !== 'object' || depth > 3) return out;\n  for (const [k, v] of Object.entries(obj)) {\n    if (v && typeof v === 'object' && !Array.isArray(v)) flatten(v, out, depth + 1);\n    else out.push([k, v]);\n  }\n  return out;\n}\nconst entries = flatten(root, [], 0);\nconst norm = k => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// ---- 3. Find Competitors field ----\nlet raw = '';\nlet competitors_field_key = null;\nfor (const [k, v] of entries) {\n  if (norm(k).includes('competitor')) {\n    const val = Array.isArray(v) ? v.map(String).join('\\n') : String(v ?? '');\n    if (val.trim()) { raw = val.trim(); competitors_field_key = k; break; }\n  }\n}\n\n// ---- 4. Whitelisted submission_data ----\nconst submission_data = {};\nconst branding_assets = [];\nfor (const [k, v] of entries) {\n  const n = norm(k);\n  if (n.includes('competitor')) continue;\n  if (v === null || v === undefined || v === '') continue;\n  if (n.includes('firstname')) submission_data.first_name = v;\n  else if (n.includes('lastname')) submission_data.last_name = v;\n  else if (n.includes('phone')) submission_data.phone = v;\n  else if (n === 'email' || n.includes('email')) submission_data.email = v;\n  else if (n.includes('companyname')) submission_data.company_name = v;\n  else if (n.includes('companyaddress')) submission_data.company_address = v;\n  else if (n === 'title' || n.includes('title')) submission_data.title = v;\n  else if (n.includes('pastasset')) submission_data.past_assets = v;\n  else if (n.includes('branding') || n.includes('upload') || n.includes('file') || n.includes('pdf')) {\n    if (Array.isArray(v)) branding_assets.push(...v.map(String));\n    else branding_assets.push(String(v));\n  }\n}\nif (branding_assets.length) submission_data.branding_assets = branding_assets;\n\n// ---- 5. Parse competitors — NO new URL() (not in n8n sandbox) ----\nfunction extractDomain(u) {\n  const host = String(u)\n    .replace(/^https?:\\/\\//i, '')\n    .replace(/^www\\./i, '')\n    .split('/')[0].split('?')[0].split('#')[0].split(':')[0]\n    .toLowerCase().trim();\n  return /^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$/.test(host) ? host : null;\n}\n\nconst competitors = [];\nif (raw) {\n  const parts = raw.split(/[\\n;,]+/).map(p => p.trim()).filter(Boolean);\n  for (const part of parts) {\n    const urlMatch = part.match(/(https?:\\/\\/[^\\s,;]+|(?:www\\.)?[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+(?:\\/[^\\s,;]*)?)/i);\n    let url = urlMatch ? urlMatch[0].replace(/[).,;]+$/, '') : null;\n    let name = part\n      .replace(urlMatch ? urlMatch[0] : '', '')\n      .replace(/[:\\-|]+\\s*$/, '')\n      .replace(/^[:\\-|]+\\s*/, '')\n      .trim();\n    let url_derived = false;\n    if (!name && url) {\n      name = url.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '').split(/[/.]/)[0];\n    }\n    if (!url && name) {\n      url = 'https://' + name.toLowerCase().replace(/[^a-z0-9]/g, '') + '.com';\n      url_derived = true;\n    }\n    if (!url) continue;\n    if (!/^https?:\\/\\//i.test(url)) url = 'https://' + url;\n    const domain = extractDomain(url);\n    if (!domain) continue;\n    competitors.push({ name: name || domain, url, domain, url_derived });\n  }\n}\n\nconst seen = new Set();\nconst unique = competitors.filter(c => !seen.has(c.domain) && seen.add(c.domain));\n\nreturn [{ json: {\n  competitors: unique,\n  has_competitors: unique.length > 0,\n  competitors_field_key,\n  raw_competitors: raw,\n  submission_data\n} }];"
+      },
+      "id": "c3000001-0000-4000-8000-000000000002",
+      "name": "Parse & Preserve",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1536,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.competitors.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000003",
+      "name": "Has Competitors?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1312,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'skipped', reason: 'No competitors provided', submission_id: $json.submission_data.email || null }) }}",
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000004",
+      "name": "Respond — Skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -1088,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Parse & Preserve').first().json;\nconst addr = String(p.submission_data.company_address || '');\nconst parts = addr.split(',').map(s => s.trim());\nlet locationQuery = 'United States';\nif (parts.length >= 3) {\n  const state = (parts[2].match(/[A-Z]{2}/) || [''])[0];\n  locationQuery = state ? parts[1] + ', ' + state : parts[1];\n} else if (parts.length === 2) {\n  locationQuery = parts[0];\n}\nreturn p.competitors.map(c => ({ json: {\n  seed_name: c.name,\n  seed_url: c.url,\n  seed_domain: c.domain,\n  locationQuery,\n  client_company: String(p.submission_data.company_name || '')\n} }));"
+      },
+      "id": "c3000001-0000-4000-8000-000000000005",
+      "name": "Build Discovery Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1088,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/compass~crawler-google-places/runs",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "300"
+            },
+            {
+              "name": "memory",
+              "value": "2048"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ searchStringsArray: [$json.seed_name], maxCrawledPlacesPerSearch: 1 }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000006",
+      "name": "Apify: Start Seed Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -864,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "nLVhLcoSEUI4R3uO",
+          "name": "Apify API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 20,
+        "unit": "seconds"
+      },
+      "id": "c3000001-0000-4000-8000-000000000007",
+      "name": "Wait 20s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -640,
+        320
+      ],
+      "webhookId": "c3000001-aaaa-4000-8000-000000000007"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.apify.com/v2/actor-runs/' + $('Apify: Start Seed Run').first().json.data.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000008",
+      "name": "Apify: Check Seed Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -416,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "nLVhLcoSEUI4R3uO",
+          "name": "Apify API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "s1",
+              "leftValue": "={{ $json.data.status }}",
+              "rightValue": "SUCCEEDED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000009",
+      "name": "Seed Run Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -192,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "s2",
+              "leftValue": "={{ ['RUNNING','READY'].includes($json.data.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000010",
+      "name": "Still Running?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Seed run FAILED/TIMED-OUT/ABORTED. Emit fallback so discovery still runs.\nconst run = $input.first().json.data || {};\nreturn [{ json: { categoryName: null, categories: [], seed_run_failed: true, seed_run_status: run.status || 'UNKNOWN' } }];"
+      },
+      "id": "c3000001-0000-4000-8000-000000000011",
+      "name": "Seed Run Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        256,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.apify.com/v2/datasets/' + $('Apify: Start Seed Run').first().json.data.defaultDatasetId + '/items' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000012",
+      "name": "Apify: Get Seed Results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        32,
+        240
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "nLVhLcoSEUI4R3uO",
+          "name": "Apify API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/compass~crawler-google-places/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "300"
+            },
+            {
+              "name": "memory",
+              "value": "2048"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ searchStringsArray: [$json.categoryName || ($json.categories && $json.categories[0]) || $('Build Discovery Query').first().json.seed_name.replace(/\\b(llc|inc|corp|ltd|co)\\.?\\b/gi, '').trim()], locationQuery: $('Build Discovery Query').first().json.locationQuery, maxCrawledPlacesPerSearch: 10, skipClosedPlaces: true }) }}",
+        "options": {
+          "timeout": 310000
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000013",
+      "name": "Apify: Find Similar Businesses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        256,
+        240
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "nLVhLcoSEUI4R3uO",
+          "name": "Apify API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Parse & Preserve').first().json;\nconst seeds = p.competitors.map(c => ({ ...c, source: 'provided' }));\nconst clientName = String(p.submission_data.company_name || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\nfunction extractDomain(u) {\n  const host = String(u || '').replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '')\n    .split('/')[0].split('?')[0].split('#')[0].split(':')[0].toLowerCase().trim();\n  return /^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$/.test(host) ? host : null;\n}\n\nconst discovered = [];\nfor (const i of $input.all()) {\n  const j = i.json;\n  if (j.error || !j.title) continue;\n  const nameNorm = String(j.title).toLowerCase().replace(/[^a-z0-9]/g, '');\n  if (clientName && nameNorm.includes(clientName)) continue;\n  const domain = extractDomain(j.website);\n  if (!domain) continue;\n  if (seeds.some(s => s.domain === domain)) continue;\n  let url = String(j.website);\n  if (!/^https?:\\/\\//i.test(url)) url = 'https://' + url;\n  discovered.push({\n    name: j.title,\n    url,\n    domain,\n    url_derived: false,\n    source: 'discovered',\n    category: j.categoryName || null,\n    address: j.address || null,\n    phone: j.phone || null\n  });\n}\n\nconst seen = new Set();\nconst all = [...seeds, ...discovered].filter(c => !seen.has(c.domain) && seen.add(c.domain)).slice(0, 12);\nreturn all.map(c => ({ json: c }));"
+      },
+      "id": "c3000001-0000-4000-8000-000000000014",
+      "name": "Assemble Competitor List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000015",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        704,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://r.jina.ai/' + $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "jinaAiApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Return-Format",
+              "value": "html"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "id": "c3000001-0000-4000-8000-000000000016",
+      "name": "Jina — Fetch Rendered HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        928,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "credentials": {
+        "jinaAiApi": {
+          "id": "81aIYKDTmCw2djXA",
+          "name": "Jina AI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse rendered HTML per competitor. Heuristic extraction — tolerant, never throws.\nconst comp = { ...$('Loop Over Items').item.json };\nconst resp = $input.first().json;\nconst html = typeof resp.data === 'string' ? resp.data : (typeof resp.body === 'string' ? resp.body : '');\nconst failed = !!resp.error || html.length < 100;\n\nconst strip = s => String(s || '')\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nlet deep = null;\nif (!failed) {\n  const text = strip(html);\n  const get = re => { const m = html.match(re); return m ? strip(m[1]) : null; };\n\n  const page_title = get(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n  const meta_description = get(/<meta[^>]+name=[\"']description[\"'][^>]*content=[\"']([^\"']*)[\"']/i)\n    || get(/<meta[^>]+content=[\"']([^\"']*)[\"'][^>]*name=[\"']description[\"']/i);\n\n  const headings = [];\n  const hRe = /<h[12][^>]*>([\\s\\S]*?)<\\/h[12]>/gi; let hm;\n  while ((hm = hRe.exec(html)) && headings.length < 12) { const t = strip(hm[1]); if (t) headings.push(t); }\n\n  const aboutIdx = text.search(/about us|who we are|our story/i);\n  const about_text = aboutIdx >= 0 ? text.slice(aboutIdx, aboutIdx + 500) : text.slice(0, 500);\n\n  const links = [];\n  const aRe = /<a[^>]+href=[\"']([^\"'#]+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi; let am;\n  while ((am = aRe.exec(html)) && links.length < 300) { links.push({ url: am[1], text: strip(am[2]).slice(0, 80) }); }\n\n  const social_links = {};\n  const platforms = [['facebook','facebook.com'],['linkedin','linkedin.com'],['twitter','twitter.com'],['x','x.com/'],['instagram','instagram.com'],['youtube','youtube.com']];\n  for (const [platform, pat] of platforms) {\n    const hit = links.find(l => l.url.toLowerCase().includes(pat));\n    if (hit) social_links[platform] = hit.url;\n  }\n\n  let services = links.filter(l => /service|what we do|solution|offering/i.test(l.url + ' ' + l.text)).map(l => l.text).filter(Boolean);\n  if (!services.length) {\n    const svcIdx = html.search(/services|what we do|solutions/i);\n    if (svcIdx >= 0) {\n      const chunk = html.slice(svcIdx, svcIdx + 5000);\n      const liRe = /<li[^>]*>([\\s\\S]*?)<\\/li>/gi; let lm;\n      while ((lm = liRe.exec(chunk)) && services.length < 15) { const t = strip(lm[1]); if (t && t.length < 100) services.push(t); }\n    }\n  }\n\n  let logo_url = null;\n  const headerM = html.match(/<header[\\s\\S]*?<\\/header>/i);\n  const logoM = (headerM ? headerM[0] : '').match(/<img[^>]+src=[\"']([^\"']+)[\"']/i)\n    || html.match(/<img[^>]*(?:class|id)=[\"'][^\"']*logo[^\"']*[\"'][^>]*src=[\"']([^\"']+)[\"']/i);\n  if (logoM) logo_url = logoM[1];\n\n  let primary_nav_links = [];\n  const navM = html.match(/<nav[\\s\\S]*?<\\/nav>/i);\n  if (navM) {\n    const nRe = /<a[^>]+href=[\"']([^\"'#]+)[\"'][^>]*>([\\s\\S]*?)<\\/a>/gi; let nm;\n    while ((nm = nRe.exec(navM[0])) && primary_nav_links.length < 20) { const t = strip(nm[2]); if (t) primary_nav_links.push({ text: t, url: nm[1] }); }\n  }\n\n  const phone_numbers = [...new Set((text.match(/(\\+?\\d{1,3}[-.\\s]?)?\\(?\\d{3}\\)?[-.\\s]?\\d{3}[-.\\s]?\\d{4}/g) || []).map(s => s.trim()))].slice(0, 5);\n  const email_addresses = [...new Set(text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/g) || [])].filter(e => !/\\.(png|jpg|jpeg|svg|webp|gif)$/i.test(e)).slice(0, 10);\n\n  deep = { page_title, meta_description, headings, about_text, services: [...new Set(services)].slice(0, 15), phone_numbers, email_addresses, social_links, logo_url, primary_nav_links };\n}\n\nconst out = { ...comp, scrape_status: failed ? 'failed' : 'success', scraped_at: new Date().toISOString(), deep_scrape: deep };\nif (failed) out.error = String((resp.error && resp.error.message) || resp.error || 'empty or unreachable page');\nreturn [{ json: out }];"
+      },
+      "id": "c3000001-0000-4000-8000-000000000017",
+      "name": "Deep Scrape Extract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json);\nconst parse = $('Parse & Preserve').first().json;\nconst errors = [];\nfor (const c of items) {\n  if (c.scrape_status === 'failed') errors.push({ competitor: c.name, url: c.url, error: c.error || 'fetch failed' });\n}\nconst provided = items.filter(c => c.source === 'provided').length;\nconst discovered = items.filter(c => c.source === 'discovered').length;\nreturn [{ json: {\n  status: 'success',\n  submission_data: parse.submission_data,\n  summary: { total: items.length, provided, discovered, failed: errors.length },\n  competitors: items,\n  errors\n} }];"
+      },
+      "id": "c3000001-0000-4000-8000-000000000018",
+      "name": "Final Assembly",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        928,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "c3000001-0000-4000-8000-000000000019",
+      "name": "Respond — Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1152,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse & Preserve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Preserve": {
+      "main": [
+        [
+          {
+            "node": "Has Competitors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Competitors?": {
+      "main": [
+        [
+          {
+            "node": "Build Discovery Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond — Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Discovery Query": {
+      "main": [
+        [
+          {
+            "node": "Apify: Start Seed Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify: Start Seed Run": {
+      "main": [
+        [
+          {
+            "node": "Wait 20s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 20s": {
+      "main": [
+        [
+          {
+            "node": "Apify: Check Seed Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify: Check Seed Run": {
+      "main": [
+        [
+          {
+            "node": "Seed Run Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seed Run Done?": {
+      "main": [
+        [
+          {
+            "node": "Apify: Get Seed Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Still Running?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still Running?": {
+      "main": [
+        [
+          {
+            "node": "Wait 20s",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Seed Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify: Get Seed Results": {
+      "main": [
+        [
+          {
+            "node": "Apify: Find Similar Businesses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seed Run Failed": {
+      "main": [
+        [
+          {
+            "node": "Apify: Find Similar Businesses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify: Find Similar Businesses": {
+      "main": [
+        [
+          {
+            "node": "Assemble Competitor List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Competitor List": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Final Assembly",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Jina — Fetch Rendered HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jina — Fetch Rendered HTML": {
+      "main": [
+        [
+          {
+            "node": "Deep Scrape Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deep Scrape Extract": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Assembly": {
+      "main": [
+        [
+          {
+            "node": "Respond — Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

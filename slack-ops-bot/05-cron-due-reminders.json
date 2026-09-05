@@ -1,0 +1,357 @@
+{
+  "name": "Slack Ops Bot \u2014 05 Due-Date Reminders (cron)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "ac2b63dd-9870-5a7a-a813-c8ff1f67e3aa",
+      "name": "Every Weekday 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1400,
+        300
+      ],
+      "notes": "Cron runs in the workflow's timezone (Settings \u2192 Timezone on this workflow), NOT in BOT_TZ. Set both to the same zone or the day-before window will be off by hours.\n\nWeekdays only. The Friday run reaches forward to Monday so a Monday deadline still gets its heads-up \u2014 see Build Reminder Window.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Reminder window \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Pulls everything due tomorrow or earlier in one query, then decides per task\n// whether it is a day-before nudge or an overdue chase.\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  db:  v('NOTION_TASKS_DB_ID', 'REPLACE_NOTION_TASKS_DB_ID'),\n  due: v('NOTION_PROP_DUE', 'Due'),\n};\nconst TZ = v('BOT_TZ', 'America/New_York');\n\nconst today = DateTime.now().setZone(TZ).startOf('day');\n\n// The heads-up horizon is normally tomorrow. On a Friday it has to reach Monday,\n// because this cron does not run at the weekend and a Monday deadline's\n// day-before falls on Sunday \u2014 that reminder would otherwise never be sent.\nconst horizon = today.weekday === 5 ? today.plus({ days: 3 }) : today.plus({ days: 1 });\n\nreturn [{\n  json: {\n    tz: TZ,\n    today: today.toISODate(),\n    horizon: horizon.toISODate(),\n    notion_db: PROPS.db,\n    notion_query: {\n      filter: { and: [\n        { property: PROPS.due, date: { is_not_empty: true } },\n        { property: PROPS.due, date: { on_or_before: horizon.toISODate() } },\n      ] },\n      sorts: [{ property: PROPS.due, direction: 'ascending' }],\n      page_size: 100,\n    },\n  },\n}];\n"
+      },
+      "id": "d01596c4-bb6b-5322-b22d-2ce440cf8c85",
+      "name": "Build Reminder Window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/people?select=*&limit=500",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "81b2e685-7ec5-50b3-94a3-b177695341c2",
+      "name": "People Roster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $('Build Reminder Window').first().json.notion_db }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Build Reminder Window').first().json.notion_query) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "start_cursor",
+                    "value": "={{ $response.body.next_cursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.has_more }}",
+              "limitPagesFetched": true,
+              "maxRequestCount": 5
+            }
+          }
+        }
+      },
+      "id": "96d5d7d6-f237-57fb-b73f-2fc6b5c68eec",
+      "name": "Notion \u2014 Query Due & Overdue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -740,
+        300
+      ],
+      "notes": "Everything with a due date on or before tomorrow. Done-ness is judged in code, so this works with a Status, Select or checkbox column.",
+      "notesInFlow": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_NOTION_CRED_ID",
+          "name": "Notion Internal Integration"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 One reminder candidate per task \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  assignee: v('NOTION_PROP_ASSIGNEE', 'Assignee'),\n  due:      v('NOTION_PROP_DUE', 'Due'),\n  status:   v('NOTION_PROP_STATUS', 'Status'),\n  priority: v('NOTION_PROP_PRIORITY', 'Priority'),\n};\nconst DONE_WORDS = ['done', 'complete', 'completed', 'shipped', 'closed', 'archived', 'cancelled', 'canceled', 'live'];\nconst OVERDUE_STOP_AFTER_DAYS = 30;   // stop nagging about ancient tasks\n\nconst ctx    = $('Build Reminder Window').first().json;\nconst people = $('People Roster').first().json?.body ?? [];\nconst rows   = $input.all().flatMap((i) => Array.isArray(i.json?.results) ? i.json.results : []);\n\nconst byNotionId = new Map(people.filter((p) => p.notion_user_id).map((p) => [p.notion_user_id, p]));\nconst TZ    = ctx.tz;\nconst today = DateTime.fromISO(ctx.today, { zone: TZ });\n\nconst titleOf = (props) => {\n  const key = Object.keys(props).find((k) => props[k]?.type === 'title');\n  return ((key ? props[key].title : []) || []).map((t) => t.plain_text ?? '').join('').trim();\n};\nconst statusOf = (props) => {\n  const p = props[PROPS.status];\n  if (!p) return null;\n  if (p.status?.name) return p.status.name;\n  if (p.select?.name) return p.select.name;\n  if (typeof p.checkbox === 'boolean') return p.checkbox ? 'Done' : 'Not started';\n  return null;\n};\nconst isDone = (s) => Boolean(s) && DONE_WORDS.some((w) => s.toLowerCase().includes(w));\n\nconst out = [];\nfor (const r of rows) {\n  if (!r?.id) continue;\n  const props  = r.properties ?? {};\n  const status = statusOf(props);\n  if (isDone(status)) continue;\n\n  const due = props[PROPS.due]?.date?.start ?? null;\n  if (!due) continue;\n  const dueDate = DateTime.fromISO(due, { zone: TZ }).startOf('day');\n  if (!dueDate.isValid) continue;\n\n  const daysLate = Math.floor(today.diff(dueDate, 'days').days);\n\n  const horizon = DateTime.fromISO(ctx.horizon, { zone: TZ }).startOf('day');\n\n  let kind = null;\n  if (daysLate <= 0 && dueDate <= horizon) {\n    // One heads-up per task, ever. The key carries no date, so a task flagged on\n    // Friday for a Monday deadline is not flagged again on Monday morning.\n    kind = 'due_soon';\n  } else if (daysLate > 0 && daysLate <= OVERDUE_STOP_AFTER_DAYS) {\n    kind = 'overdue_' + ctx.today;   // keyed by day, so it nudges once a day while late\n  }\n  if (!kind) continue;\n\n  const owners = props[PROPS.assignee]?.people ?? [];\n  const mapped = owners.map((u) => byNotionId.get(u.id)).filter(Boolean);\n\n  if (!mapped.length) {\n    // Nobody to DM. Route it to the ops channel instead of dropping it \u2014\n    // an unassigned task sliding past its date is exactly what needs a human.\n    out.push({ json: {\n      notion_page_id: r.id, reminder_kind: kind + '|unassigned', due_date: due,\n      slack_user_id: null, slack_target: v('OPS_CHANNEL_ID', ''),\n      title: titleOf(props) || '(untitled)', url: r.url ?? null,\n      status: status ?? 'unknown', priority: props[PROPS.priority]?.select?.name ?? null,\n      days_late: daysLate, unassigned: true, tz: TZ, today: ctx.today,\n    } });\n    continue;\n  }\n\n  for (const p of mapped) {\n    out.push({ json: {\n      notion_page_id: r.id, reminder_kind: kind, due_date: due,\n      slack_user_id: p.slack_user_id, slack_target: p.slack_user_id,\n      person_name: p.full_name || p.slack_handle,\n      title: titleOf(props) || '(untitled)', url: r.url ?? null,\n      status: status ?? 'unknown', priority: props[PROPS.priority]?.select?.name ?? null,\n      days_late: daysLate, unassigned: false, tz: TZ, today: ctx.today,\n    } });\n  }\n}\n\n// Zero reminders is the normal, healthy case on most mornings. Return an empty\n// array rather than a marker item: a marker would flow into Claim Reminder and\n// POST a row with no notion_page_id, which fails a not-null constraint and\n// leaves a red execution every single day for no reason.\nreturn out;\n"
+      },
+      "id": "f6bcd0d4-1e62-5452-8af6-82bbb03fa270",
+      "name": "Build Reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        300
+      ],
+      "notes": "Two reminder kinds:\n  due_soon          \u2014 inside the heads-up horizon (tomorrow, or through Monday on a Friday). Keyed WITHOUT a date, so each task gets exactly one heads-up, ever.\n  overdue_<today>   \u2014 keyed with today's date, so it fires once a day while the task stays late, and gives up after 30 days.\n\nTasks with nobody in the Assignee field go to OPS_CHANNEL_ID rather than being dropped.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/reminder_log",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation,resolution=ignore-duplicates"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ notion_page_id: $json.notion_page_id, reminder_kind: $json.reminder_kind, due_date: $json.due_date, slack_user_id: $json.slack_user_id }) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "bdb43d1e-2d63-56c7-ad6c-092680daaaf8",
+      "name": "Claim Reminder (dedupe)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -300,
+        300
+      ],
+      "notes": "(notion_page_id, reminder_kind) is the primary key. A second attempt for the same due date returns nothing, so nobody gets the same nudge twice \u2014 including when you re-run this workflow by hand to test it.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 One Slack message per recipient \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Input is the rows reminder_log actually accepted, so anything already sent\n// for this due date never reaches here.\nconst claimed = $input.all().map((i) => i.json).filter((j) => j && j.notion_page_id);\nif (!claimed.length) return [];\n\nconst all = $('Build Reminders').all().map((i) => i.json).filter((j) => j.notion_page_id);\nconst key = (j) => `${j.notion_page_id}::${j.reminder_kind}`;\nconst detailFor = new Map(all.map((j) => [key(j), j]));\n\nconst TZ = all[0]?.tz || 'America/New_York';\nconst fmt = (iso) => DateTime.fromISO(iso, { zone: TZ }).toFormat('ccc LLL d');\n\nconst groups = new Map();\nfor (const c of claimed) {\n  const d = detailFor.get(key(c));\n  if (!d) continue;\n  const target = d.slack_target;\n  if (!target) continue;                       // OPS_CHANNEL_ID not configured\n  if (!groups.has(target)) groups.set(target, []);\n  groups.get(target).push(d);\n}\n\nconst out = [];\nfor (const [target, items] of groups) {\n  items.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));\n  const unassigned = items[0].unassigned;\n  const upcoming = items.filter((i) => i.days_late <= 0);\n  const late     = items.filter((i) => i.days_late > 0);\n\n  const L = [];\n  if (unassigned) {\n    L.push('*Unassigned tasks are slipping*');\n    L.push('_nobody is set as Assignee in Notion, so nobody got a DM_');\n  } else {\n    L.push(upcoming.length && !late.length ? '*Coming up*'\n      : !upcoming.length ? '*Overdue*' : '*Coming up, and some already overdue*');\n  }\n  L.push('');\n\n  const render = (i) => {\n    const link = i.url ? `<${i.url}|${i.title}>` : i.title;\n    const bits = [];\n    if (i.days_late > 0)          bits.push(`*${i.days_late}d late* (was ${fmt(i.due_date)})`);\n    else if (i.days_late === 0)    bits.push('*due today*');\n    else if (i.days_late === -1)   bits.push(`due tomorrow, ${fmt(i.due_date)}`);\n    else                           bits.push(`due ${fmt(i.due_date)}`);\n    if (i.priority === 'High') bits.push('\ud83d\udd3aHigh');\n    bits.push(`\\`${i.status}\\``);\n    return `${i.days_late > 0 ? '\ud83d\udd34' : '\ud83d\udfe1'} ${link} \u2014 ${bits.join(' \u00b7 ')}`;\n  };\n\n  if (upcoming.length) { L.push(...upcoming.map(render)); }\n  if (late.length) {\n    if (upcoming.length) L.push('');\n    if (!unassigned) L.push('*Already past due*');\n    L.push(...late.map(render));\n  }\n\n  L.push('');\n  L.push(unassigned\n    ? '_Set an Assignee in Notion and these will start reminding the right person._'\n    : '_Mark it done in Notion and I stop. Reply here if a date needs moving._');\n\n  out.push({ json: { slack_target: target, slack_text: L.join('\\n'), count: items.length } });\n}\nreturn out;\n"
+      },
+      "id": "c0074f52-f0b6-504f-b92f-bb043bfbd32e",
+      "name": "Group by Recipient",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        300
+      ],
+      "notes": "One DM per person listing all their tasks, rather than one DM per task. This is the difference between a helpful bot and a muted one.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.slack_target, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "bf9da9e3-89de-56ce-8534-dfe51be7c6e8",
+      "name": "Slack \u2014 Send Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        140,
+        300
+      ],
+      "notes": "chat.postMessage accepts a user ID as `channel` and opens the DM itself \u2014 needs the `im:write` scope. The same node handles the ops-channel message for unassigned tasks, because slack_target is either a U\u2026 or a C\u2026 id.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every Weekday 8am": {
+      "main": [
+        [
+          {
+            "node": "Build Reminder Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reminder Window": {
+      "main": [
+        [
+          {
+            "node": "People Roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People Roster": {
+      "main": [
+        [
+          {
+            "node": "Notion \u2014 Query Due & Overdue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion \u2014 Query Due & Overdue": {
+      "main": [
+        [
+          {
+            "node": "Build Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reminders": {
+      "main": [
+        [
+          {
+            "node": "Claim Reminder (dedupe)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Reminder (dedupe)": {
+      "main": [
+        [
+          {
+            "node": "Group by Recipient",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group by Recipient": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Send Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

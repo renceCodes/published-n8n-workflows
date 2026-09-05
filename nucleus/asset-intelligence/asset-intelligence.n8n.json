@@ -1,0 +1,1001 @@
+{
+  "name": "Nucleus - Client Asset Transcription & Intelligence Extraction",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "nucleus-asset-intake",
+        "formTitle": "Nucleus Asset Intake",
+        "formDescription": "Upload a sales call, marketing call, or paste email / marketing copy. We transcribe it, extract the intelligence, and file it in your Shared Drive.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Client Name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Asset Type",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Sales Call"
+                  },
+                  {
+                    "option": "Discovery Call"
+                  },
+                  {
+                    "option": "Onboarding Call"
+                  },
+                  {
+                    "option": "Marketing Call"
+                  },
+                  {
+                    "option": "Customer Interview"
+                  },
+                  {
+                    "option": "Webinar / VSL"
+                  },
+                  {
+                    "option": "Email Campaign"
+                  },
+                  {
+                    "option": "Ad / Landing Page Copy"
+                  },
+                  {
+                    "option": "Other"
+                  }
+                ]
+              }
+            },
+            {
+              "fieldLabel": "Asset Title",
+              "requiredField": true,
+              "placeholder": "e.g. Acme Corp - discovery call with Dana"
+            },
+            {
+              "fieldLabel": "Date Recorded",
+              "fieldType": "date",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Upload Recording",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".mp3,.m4a,.wav,.aac,.ogg,.flac,.mp4,.mov,.webm,.mkv"
+            },
+            {
+              "fieldLabel": "Recording Link",
+              "placeholder": "Google Drive share link, or any public audio/video URL"
+            },
+            {
+              "fieldLabel": "Paste Text",
+              "fieldType": "textarea",
+              "placeholder": "For emails / written copy - paste it here instead of uploading a file"
+            },
+            {
+              "fieldLabel": "Notes",
+              "fieldType": "textarea",
+              "placeholder": "Anything we should know: who is on the call, what to look for"
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "beed415e-c897-5ef5-90fa-6aa367671846",
+      "name": "Form - Asset Intake",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -420,
+        300
+      ],
+      "webhookId": "92625ab2-de8d-5c31-b074-9ca9fdd3374e"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ============================================================\n// EDIT THESE FOUR IDs ONCE. Everything downstream reads them.\n// ============================================================\nconst SHARED_DRIVE_ID   = 'PASTE_SHARED_DRIVE_ID';        // the Shared Drive itself\nconst DOCS_FOLDER_ID    = 'PASTE_DOCS_FOLDER_ID';         // where the Google Docs land\nconst JSON_FOLDER_ID    = 'PASTE_INGEST_INBOX_FOLDER_ID'; // where the .json sidecars land\nconst REGISTRY_SHEET_ID = 'PASTE_REGISTRY_SHEET_ID';      // optional index sheet\n// ============================================================\n\nconst j = $input.item.json;\nconst bin = $input.item.binary || {};\nconst get = (k) => (j[k] === undefined || j[k] === null) ? '' : String(j[k]).trim();\n\nconst clientName   = get('Client Name');\nconst assetType    = get('Asset Type');\nconst assetTitle   = get('Asset Title');\nconst mediaUrlRaw  = get('Recording Link');\nconst pastedText   = get('Paste Text');\nconst recordedDate = get('Date Recorded');\nconst notes        = get('Notes');\n\nconst binaryKeys = Object.keys(bin);\nconst hasFile = binaryKeys.length > 0;\n\n// Pull a Drive file id out of any Google Drive / Docs share link\nlet driveFileId = '';\nif (/(drive|docs)\\.google\\.com/i.test(mediaUrlRaw)) {\n  const m = mediaUrlRaw.match(/\\/d\\/([a-zA-Z0-9_-]{15,})/)\n         || mediaUrlRaw.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);\n  if (m) driveFileId = m[1];\n}\n\nlet sourceType;\nif (hasFile)                            sourceType = 'file';\nelse if (driveFileId)                   sourceType = 'gdrive';\nelse if (/^https?:\\/\\//i.test(mediaUrlRaw)) sourceType = 'url';\nelse if (pastedText.length > 0)         sourceType = 'text';\nelse throw new Error('Nothing to process: no file uploaded, no link given, no text pasted.');\n\nconst safe = (s) => String(s).replace(/[\\\\/:*?\"<>|]/g, '-').replace(/\\s+/g, ' ').trim().slice(0, 90);\nconst dateStamp = recordedDate ? String(recordedDate).slice(0, 10) : new Date().toISOString().slice(0, 10);\n\nreturn {\n  json: {\n    client_name:    clientName || 'Unknown client',\n    asset_type:     assetType || 'Unspecified',\n    asset_title:    assetTitle || (clientName + ' - untitled asset'),\n    recorded_date:  dateStamp,\n    notes:          notes,\n    media_url:      mediaUrlRaw,\n    drive_file_id:  driveFileId,\n    pasted_text:    pastedText,\n    source_type:    sourceType,\n    binary_key:     binaryKeys[0] || '',\n    submitted_at:   new Date().toISOString(),\n    execution_id:   $execution.id,\n    file_base_name: safe(clientName) + ' - ' + safe(assetType) + ' - ' + safe(assetTitle) + ' - ' + dateStamp,\n    shared_drive_id:   SHARED_DRIVE_ID,\n    docs_folder_id:    DOCS_FOLDER_ID,\n    json_folder_id:    JSON_FOLDER_ID,\n    registry_sheet_id: REGISTRY_SHEET_ID,\n  },\n  binary: $input.item.binary,\n};"
+      },
+      "id": "6c845702-2f8b-59d6-93e1-652b6931d421",
+      "name": "Normalize Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "4fc9f9e8-e085-5639-bc93-8d38f9f9c2a6",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "file",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "uploaded file"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "8d644d56-3d85-5669-9a31-d8caefaac32e",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "gdrive",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "google drive link"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "db8ecd1e-ef67-54c2-8325-ccc80ae85256",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "url",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "public url"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "388ce069-9e96-54fe-9723-9a843f850e10",
+                    "leftValue": "={{ $json.source_type }}",
+                    "rightValue": "text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pasted text"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "03c004f4-f80a-5e71-8d97-538fd90e00fb",
+      "name": "Route Source",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        20,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.drive_file_id }}",
+          "mode": "id"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "b4ffc3f2-4b52-5b07-9112-4276d0527bed",
+      "name": "Download From Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        260,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "={{ Object.keys($binary)[0] }}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "35c962d1-10ee-584e-9c6d-82c9e2df0071",
+      "name": "Upload Media to AssemblyAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/transcript",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: ($json.upload_url || $('Normalize Intake').first().json.media_url), speech_models: ['universal-3-5-pro', 'universal-2'], speaker_labels: true, punctuate: true, format_text: true, language_detection: true }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "8f0e45fa-94b6-586f-8b49-2bb3bc6e7886",
+      "name": "Start Transcription",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "id": "7353b34b-1055-5af5-ae52-5ee8e9662de2",
+      "name": "Wait 30s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        960,
+        240
+      ],
+      "webhookId": "c4211a3d-5476-5309-8349-1e85496de69e"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.assemblyai.com/v2/transcript/{{ $('Start Transcription').first().json.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "d4ac8814-0b9f-5668-8667-47efaca1ef63",
+      "name": "Get Transcription Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "4f4ea57a-a539-5e2a-96b5-36455255f9c7",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "completed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "completed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "56610fa9-e07a-519f-9c0e-d09bd59fb2a1",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "error",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "failed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "93ea5d04-c213-53de-ba63-27a99eeb1bb6",
+                    "leftValue": "={{ $runIndex }}",
+                    "rightValue": 40,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "timed out"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "still processing"
+        }
+      },
+      "id": "3421ea72-d0df-5c75-bed5-1f2d063c1271",
+      "name": "Transcription State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "=AssemblyAI transcription did not complete. status={{ $json.status }} · error={{ $json.error || 'timed out after ~20 minutes' }} · asset={{ $('Normalize Intake').first().json.asset_title }}"
+      },
+      "id": "cbd404c3-3b42-5b8c-aa23-498e3ef2ef5f",
+      "name": "Transcription Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const intake = $('Normalize Intake').first().json;\nconst cur = $input.first().json;\n\nlet transcript = '';\nlet speakerCount = 0;\nlet audioDuration = null;\nlet detectedLanguage = null;\nlet diarized = false;\n\nif (intake.source_type === 'text') {\n  transcript = intake.pasted_text;\n} else if (Array.isArray(cur.utterances) && cur.utterances.length) {\n  // Speaker-separated transcript. This is the format that makes customer-voice\n  // extraction possible: we can tell rep language from prospect language.\n  transcript = cur.utterances\n    .map(u => 'SPEAKER ' + u.speaker + ': ' + String(u.text || '').trim())\n    .join('\\n\\n');\n  speakerCount = new Set(cur.utterances.map(u => u.speaker)).size;\n  audioDuration = cur.audio_duration || null;\n  detectedLanguage = cur.language_code || null;\n  diarized = true;\n} else if (cur.text) {\n  transcript = cur.text;\n  audioDuration = cur.audio_duration || null;\n  detectedLanguage = cur.language_code || null;\n}\n\ntranscript = String(transcript || '').trim();\nif (!transcript) throw new Error('No usable text was produced for this asset.');\n\n// Hard ceiling so a runaway 6-hour file cannot blow the model context.\nconst MAX = 600000;\nlet truncated = false;\nif (transcript.length > MAX) { transcript = transcript.slice(0, MAX); truncated = true; }\n\nreturn [{\n  json: {\n    ...intake,\n    transcript,\n    transcript_truncated: truncated,\n    diarized,\n    speaker_count: speakerCount,\n    audio_duration_seconds: audioDuration,\n    audio_duration_minutes: audioDuration ? Math.round(audioDuration / 60) : null,\n    detected_language: detectedLanguage,\n    transcript_chars: transcript.length,\n    approx_words: transcript.split(/\\s+/).length,\n  }\n}];"
+      },
+      "id": "423b1de6-9d23-5850-955d-6e6f8bd0493f",
+      "name": "Build Source Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are the Nucleus Extraction Agent for Flow Operations. You convert a single client asset - a sales call, a marketing call, or a piece of email/marketing copy - into structured intelligence that gets ingested into the client's Nucleus.\n\nTHE JOB\nRead the source text below and extract everything a strategist would need in order to write copy without ever hearing the call. You are building the customer-voice layer. That layer is worthless if it is paraphrased.\n\nNON-NEGOTIABLE RULES\n1. Verbatim means verbatim. Every field named quote or fingerprint must contain the speaker's exact words. Remove stutters and filler only. If you cannot find a real quote for a claim, leave the quote empty and lower the confidence score - do not invent one.\n2. Never fabricate. If the source does not contain pricing, competitors, demographics or an outcome, return an empty array. An honest empty array is worth more than a plausible guess.\n3. Separate speakers. When the transcript is labelled SPEAKER A / SPEAKER B, work out who is the rep and who is the prospect from context, and tag speaker_role accordingly. Prospect and customer language is far more valuable than rep language - weight your extraction toward it.\n4. Pain is felt-experience, not a problem statement. \"Our reporting is manual\" is a problem. \"I spend every Sunday night rebuilding the same deck and my wife has started commenting on it\" is a pain. Extract the second kind.\n5. Every desire gets three layers: what they said they want, what they actually want underneath it, and who it lets them believe they are.\n6. Every objection gets its underlying identity threat - the belief about themselves that saying yes would put at risk.\n7. Grade your own evidence. Set evidence_grade to VERIFIED only when the extraction rests on explicit statements, DERIVED when you inferred it from what was said, HYPOTHESIS when the source was too thin.\n8. No marketing voice, no hype, no summarising flourishes. Flat, specific, useful.\n\nASSET METADATA\nClient: {{ $json.client_name }}\nAsset type: {{ $json.asset_type }}\nAsset title: {{ $json.asset_title }}\nRecorded or sent: {{ $json.recorded_date }}\nSpeaker-separated: {{ $json.diarized }}\nDuration in minutes: {{ $json.audio_duration_minutes }}\nContext notes from the submitter: {{ $json.notes }}\n\nSOURCE TEXT\n{{ $json.transcript }}",
+        "hasOutputParser": true
+      },
+      "id": "627385c3-5436-5472-98c6-4a96bd42c588",
+      "name": "Claude - Nucleus Formatter",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        1900,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-opus-5",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 16000,
+          "temperature": 0.2
+        }
+      },
+      "id": "78c6a927-f6b7-53ea-a1c0-23fa4db170cb",
+      "name": "Claude Opus 5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        1860,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"title\",\n    \"one_line_summary\",\n    \"executive_summary\",\n    \"evidence_grade\",\n    \"confidence_0_100\"\n  ],\n  \"properties\": {\n    \"title\": {\n      \"type\": \"string\",\n      \"description\": \"Clean human title for this asset, max 90 chars.\"\n    },\n    \"one_line_summary\": {\n      \"type\": \"string\",\n      \"description\": \"One sentence, max 30 words, what this asset is and what happened.\"\n    },\n    \"executive_summary\": {\n      \"type\": \"string\",\n      \"description\": \"3-6 sentences. What was said, by whom, what it means commercially. No filler.\"\n    },\n    \"key_topics\": {\n      \"type\": \"array\",\n      \"description\": \"5-12 short topic labels.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"outcome\": {\n      \"type\": \"string\",\n      \"description\": \"For calls only: the actual outcome (closed / next step booked / no-show / lost and why). Empty string if not a call.\"\n    },\n    \"verbatim_quotes\": {\n      \"type\": \"array\",\n      \"description\": \"8-25 exact quotes, word for word from the source. Never paraphrase. Prefer the prospect/customer over the rep.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"quote\",\n          \"speaker_role\",\n          \"why_it_matters\",\n          \"nucleus_section\"\n        ],\n        \"properties\": {\n          \"quote\": {\n            \"type\": \"string\",\n            \"description\": \"Exact words. No cleanup beyond removing filler stutters.\"\n          },\n          \"speaker_role\": {\n            \"type\": \"string\",\n            \"description\": \"prospect | customer | rep | host | unknown\"\n          },\n          \"why_it_matters\": {\n            \"type\": \"string\",\n            \"description\": \"One clause on the commercial significance.\"\n          },\n          \"nucleus_section\": {\n            \"type\": \"string\",\n            \"description\": \"Which Nucleus layer this feeds: Avatars | Pain Points | Desires | Journeys | Language Voice | Before After | Offer | Objections | Data Sources\"\n          }\n        }\n      }\n    },\n    \"language_fingerprints\": {\n      \"type\": \"array\",\n      \"description\": \"10-25 exact short phrases the customer used, stripped of context. These become the word library. Verbatim only.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"pain_points\": {\n      \"type\": \"array\",\n      \"description\": \"Each pain as felt-experience, not as a problem statement.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"pain\",\n          \"evidence_quote\",\n          \"severity\",\n          \"frequency\",\n          \"identity_stake\"\n        ],\n        \"properties\": {\n          \"pain\": {\n            \"type\": \"string\"\n          },\n          \"evidence_quote\": {\n            \"type\": \"string\",\n            \"description\": \"Verbatim line that evidences this pain.\"\n          },\n          \"severity\": {\n            \"type\": \"number\",\n            \"description\": \"1-10\"\n          },\n          \"frequency\": {\n            \"type\": \"number\",\n            \"description\": \"1-10\"\n          },\n          \"identity_stake\": {\n            \"type\": \"number\",\n            \"description\": \"1-10. How much of their self-image is threatened by this pain.\"\n          },\n          \"prior_attempts\": {\n            \"type\": \"array\",\n            \"description\": \"What they already tried and why it failed.\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          }\n        }\n      }\n    },\n    \"desires\": {\n      \"type\": \"array\",\n      \"description\": \"Three-layer desires: what they say they want, what they actually want, who it lets them be.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"surface\",\n          \"true_desire\",\n          \"identity_desire\"\n        ],\n        \"properties\": {\n          \"surface\": {\n            \"type\": \"string\"\n          },\n          \"true_desire\": {\n            \"type\": \"string\"\n          },\n          \"identity_desire\": {\n            \"type\": \"string\"\n          },\n          \"evidence_quote\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"objections\": {\n      \"type\": \"array\",\n      \"description\": \"Every hesitation, stall or pushback, including the ones phrased as questions.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"objection\",\n          \"underlying_identity_threat\"\n        ],\n        \"properties\": {\n          \"objection\": {\n            \"type\": \"string\"\n          },\n          \"underlying_identity_threat\": {\n            \"type\": \"string\",\n            \"description\": \"The belief about themselves that saying yes would threaten.\"\n          },\n          \"how_it_was_handled\": {\n            \"type\": \"string\"\n          },\n          \"worked\": {\n            \"type\": \"string\",\n            \"description\": \"yes | no | unclear | not addressed\"\n          }\n        }\n      }\n    },\n    \"buying_triggers\": {\n      \"type\": \"array\",\n      \"description\": \"Events or moments that made them start looking or ready to buy.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"proof_they_believe\": {\n      \"type\": \"array\",\n      \"description\": \"Kinds of evidence this person visibly trusts.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"proof_they_discount\": {\n      \"type\": \"array\",\n      \"description\": \"Kinds of evidence this person visibly dismisses.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"avatar_signals\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"role\": {\n          \"type\": \"string\"\n        },\n        \"demographics_mentioned\": {\n          \"type\": \"array\",\n          \"description\": \"Only what was actually stated.\",\n          \"items\": {\n            \"type\": \"string\"\n          }\n        },\n        \"tools_mentioned\": {\n          \"type\": \"array\",\n          \"description\": \"Software, platforms, vendors named.\",\n          \"items\": {\n            \"type\": \"string\"\n          }\n        },\n        \"buying_stage\": {\n          \"type\": \"string\",\n          \"description\": \"unaware | problem aware | solution aware | product aware | most aware\"\n        },\n        \"awareness_level\": {\n          \"type\": \"string\",\n          \"description\": \"Schwartz level, restated plainly.\"\n        }\n      }\n    },\n    \"offer_and_pricing_mentions\": {\n      \"type\": \"array\",\n      \"description\": \"Every number stated: prices, budgets, timelines, volumes, targets. Quote the number.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"competitors_mentioned\": {\n      \"type\": \"array\",\n      \"description\": \"Competitors, incumbents, alternatives and DIY options named.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"email_specific\": {\n      \"type\": \"object\",\n      \"description\": \"Populate ONLY when the asset is an email or written marketing copy. Otherwise leave every field empty.\",\n      \"properties\": {\n        \"subject_line\": {\n          \"type\": \"string\"\n        },\n        \"hook\": {\n          \"type\": \"string\"\n        },\n        \"core_promise\": {\n          \"type\": \"string\"\n        },\n        \"offer\": {\n          \"type\": \"string\"\n        },\n        \"cta\": {\n          \"type\": \"string\"\n        },\n        \"structure\": {\n          \"type\": \"array\",\n          \"description\": \"Section-by-section skeleton of the copy.\",\n          \"items\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"nucleus_routing\": {\n      \"type\": \"array\",\n      \"description\": \"Where each finding belongs in the 18-layer Nucleus, so ingestion is mechanical.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"section\",\n          \"contribution\",\n          \"evidence_grade\"\n        ],\n        \"properties\": {\n          \"section\": {\n            \"type\": \"string\",\n            \"description\": \"e.g. 04 Avatars, 05 Pain Points, 08 Language Voice\"\n          },\n          \"contribution\": {\n            \"type\": \"string\",\n            \"description\": \"What this asset adds to that section.\"\n          },\n          \"evidence_grade\": {\n            \"type\": \"string\",\n            \"description\": \"VERIFIED | DERIVED | HYPOTHESIS\"\n          }\n        }\n      }\n    },\n    \"contradictions\": {\n      \"type\": \"array\",\n      \"description\": \"Anything in this asset that contradicts a common assumption or a stated client belief. Flag, never silently resolve.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"open_questions\": {\n      \"type\": \"array\",\n      \"description\": \"Questions this asset raised and did not answer.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"next_actions\": {\n      \"type\": \"array\",\n      \"description\": \"Concrete follow-ups with an owner implied.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"evidence_grade\": {\n      \"type\": \"string\",\n      \"description\": \"Overall grade for this asset: VERIFIED (direct customer voice) | DERIVED (inferred from what was said) | HYPOTHESIS (thin source).\"\n    },\n    \"confidence_0_100\": {\n      \"type\": \"number\",\n      \"description\": \"How much of this extraction is grounded in explicit statements vs inference.\"\n    }\n  }\n}"
+      },
+      "id": "1b1df34c-25cb-5bcd-bba5-be0f6a934eb8",
+      "name": "Nucleus Output Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2060,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Turns the model's structured JSON into (a) a markdown body, (b) a Google Docs\n// batchUpdate request array that renders real headings / bullets / bold.\nconst src = $('Build Source Text').first().json;\nconst d   = $json.output || $json;\n\nconst A   = (x) => Array.isArray(x) ? x : (x ? [x] : []);\nconst S   = (x) => (x === undefined || x === null || x === '') ? '-' : String(x);\nconst q   = (x) => '\"' + String(x || '').trim() + '\"';\n\nconst md = [];\nconst H  = (t) => md.push('# ' + t);\nconst H2 = (t) => { md.push(''); md.push('## ' + t); };\nconst H3 = (t) => { md.push(''); md.push('### ' + t); };\nconst P  = (t) => md.push(String(t === undefined || t === null ? '' : t));\nconst LI = (t) => md.push('- ' + String(t));\nconst BLANK = () => md.push('');\nconst listOr = (items, empty) => { const a = A(items); if (!a.length) { P('(' + empty + ')'); } else { a.forEach(LI); } };\n\nconst docTitle = src.asset_type + ' - ' + src.asset_title + ' - ' + src.recorded_date;\n\n// ---------- header ----------\nH(d.title || src.asset_title);\nBLANK();\nP('**Client:** ' + S(src.client_name));\nP('**Asset type:** ' + S(src.asset_type));\nP('**Recorded / sent:** ' + S(src.recorded_date));\nP('**Processed:** ' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC');\nP('**Evidence grade:** ' + S(d.evidence_grade) + '  ·  **Confidence:** ' + S(d.confidence_0_100) + '/100');\nP('**Source:** ' + S(src.source_type)\n  + (src.audio_duration_minutes ? '  ·  ' + src.audio_duration_minutes + ' min' : '')\n  + (src.diarized ? '  ·  ' + src.speaker_count + ' speakers detected' : '')\n  + '  ·  ' + src.approx_words + ' words');\nif (src.transcript_truncated) P('**WARNING:** source text was truncated at 600,000 characters.');\n\n// ---------- summary ----------\nH2('Summary');\nP('**' + S(d.one_line_summary) + '**');\nBLANK();\nP(S(d.executive_summary));\n\nH2('Key Topics');\nlistOr(d.key_topics, 'none extracted');\n\n// ---------- nucleus payload ----------\nH2('Nucleus Payload');\n\nH3('Verbatim Quotes');\nconst vq = A(d.verbatim_quotes);\nif (!vq.length) P('(no quotes extracted)');\nelse vq.forEach(v => LI(q(v.quote) + ' — **' + S(v.speaker_role) + '** · routes to ' + S(v.nucleus_section) + ' · ' + S(v.why_it_matters)));\n\nH3('Language Fingerprints');\nP('Exact phrases, usable verbatim in copy.');\nlistOr(d.language_fingerprints, 'none extracted');\n\nH3('Pain Points');\nconst pp = A(d.pain_points);\nif (!pp.length) P('(none extracted)');\nelse pp.forEach(p => LI('**' + S(p.pain) + '** · Sev ' + S(p.severity) + ' · Freq ' + S(p.frequency)\n  + ' · Identity stake ' + S(p.identity_stake) + ' — ' + q(p.evidence_quote)));\n\nH3('Desires');\nconst dz = A(d.desires);\nif (!dz.length) P('(none extracted)');\nelse dz.forEach(x => LI('**Surface:** ' + S(x.surface) + ' · **True:** ' + S(x.true_desire)\n  + ' · **Identity:** ' + S(x.identity_desire) + ' — ' + q(x.evidence_quote)));\n\nH3('Objections');\nconst ob = A(d.objections);\nif (!ob.length) P('(none extracted)');\nelse ob.forEach(x => LI('**' + S(x.objection) + '** → identity threat: ' + S(x.underlying_identity_threat)\n  + ' · handled: ' + S(x.how_it_was_handled) + ' · worked: ' + S(x.worked)));\n\nH3('Buying Triggers');\nlistOr(d.buying_triggers, 'none extracted');\n\nH3('Proof They Believe');\nlistOr(d.proof_they_believe, 'none extracted');\n\nH3('Proof They Discount');\nlistOr(d.proof_they_discount, 'none extracted');\n\nH3('Avatar Signals');\nconst av = d.avatar_signals || {};\nLI('**Role / title:** ' + S(av.role));\nLI('**Demographics mentioned:** ' + (A(av.demographics_mentioned).join('; ') || '-'));\nLI('**Tools / platforms mentioned:** ' + (A(av.tools_mentioned).join('; ') || '-'));\nLI('**Buying stage:** ' + S(av.buying_stage));\nLI('**Awareness level:** ' + S(av.awareness_level));\n\nH3('Offer, Pricing & Numbers Mentioned');\nlistOr(d.offer_and_pricing_mentions, 'none mentioned');\n\nH3('Competitors & Alternatives Mentioned');\nlistOr(d.competitors_mentioned, 'none mentioned');\n\nif (d.email_specific && Object.keys(d.email_specific).length) {\n  const e = d.email_specific;\n  H3('Email / Copy Breakdown');\n  LI('**Subject line:** ' + S(e.subject_line));\n  LI('**Hook / lead:** ' + S(e.hook));\n  LI('**Core promise:** ' + S(e.core_promise));\n  LI('**Offer:** ' + S(e.offer));\n  LI('**CTA:** ' + S(e.cta));\n  LI('**Structure:** ' + (A(e.structure).join(' → ') || '-'));\n}\n\nH3('Nucleus Routing');\nconst nr = A(d.nucleus_routing);\nif (!nr.length) P('(no routing proposed)');\nelse nr.forEach(r => LI('**' + S(r.section) + '** — ' + S(r.contribution) + ' · grade: ' + S(r.evidence_grade)));\n\nH3('Contradictions Against Existing Nucleus');\nlistOr(d.contradictions, 'none flagged');\n\nH3('Open Questions');\nlistOr(d.open_questions, 'none raised');\n\nH3('Next Actions');\nlistOr(d.next_actions, 'none identified');\n\nif (d.outcome) { H3('Call Outcome'); P(S(d.outcome)); }\n\n// ---------- appendix ----------\nH2('Appendix - Full Transcript');\nP('Source: ' + S(src.source_type) + (src.detected_language ? ' · language: ' + src.detected_language : ''));\nBLANK();\nString(src.transcript).split(/\\n/).forEach(line => P(line));\n\nconst markdown = md.join('\\n');\n\n// ---------- markdown -> Google Docs batchUpdate ----------\nlet text = '';\nconst paraStyles = [];\nconst bulletRanges = [];\nconst boldRanges = [];\n\nfor (const raw of markdown.split('\\n')) {\n  let line = raw;\n  let style = 'NORMAL_TEXT';\n  let bullet = false;\n\n  if (line.startsWith('### '))      { style = 'HEADING_3'; line = line.slice(4); }\n  else if (line.startsWith('## '))  { style = 'HEADING_2'; line = line.slice(3); }\n  else if (line.startsWith('# '))   { style = 'HEADING_1'; line = line.slice(2); }\n  else if (line.startsWith('- '))   { bullet = true;       line = line.slice(2); }\n\n  // strip ** markers, recording absolute bold ranges as we go\n  let clean = '';\n  let open = null;\n  const lineStart = text.length;\n  for (let i = 0; i < line.length; i++) {\n    if (line[i] === '*' && line[i + 1] === '*') {\n      if (open === null) open = lineStart + clean.length;\n      else { boldRanges.push({ s: open, e: lineStart + clean.length }); open = null; }\n      i++;\n      continue;\n    }\n    clean += line[i];\n  }\n  if (open !== null) boldRanges.push({ s: open, e: lineStart + clean.length });\n\n  text += clean + '\\n';\n  const end = text.length;\n  paraStyles.push({ s: lineStart, e: end, style });\n  if (bullet) bulletRanges.push({ s: lineStart, e: end });\n}\n\nconst requests = [{ insertText: { location: { index: 1 }, text } }];\n\nfor (const p of paraStyles) {\n  if (p.style === 'NORMAL_TEXT') continue;\n  requests.push({\n    updateParagraphStyle: {\n      range: { startIndex: 1 + p.s, endIndex: 1 + p.e },\n      paragraphStyle: { namedStyleType: p.style },\n      fields: 'namedStyleType',\n    }\n  });\n}\n\nfor (const b of boldRanges) {\n  if (b.e <= b.s) continue;\n  requests.push({\n    updateTextStyle: {\n      range: { startIndex: 1 + b.s, endIndex: 1 + b.e },\n      textStyle: { bold: true },\n      fields: 'bold',\n    }\n  });\n}\n\n// merge contiguous bullet paragraphs, then apply bottom-up\nconst merged = [];\nfor (const b of bulletRanges) {\n  const last = merged[merged.length - 1];\n  if (last && last.e === b.s) last.e = b.e;\n  else merged.push({ s: b.s, e: b.e });\n}\nfor (let i = merged.length - 1; i >= 0; i--) {\n  requests.push({\n    createParagraphBullets: {\n      range: { startIndex: 1 + merged[i].s, endIndex: 1 + merged[i].e },\n      bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE',\n    }\n  });\n}\n\nreturn {\n  json: {\n    doc_title: docTitle,\n    markdown,\n    requests,\n    nucleus_payload: {\n      schema_version: '1.0',\n      client_name: src.client_name,\n      asset_type: src.asset_type,\n      asset_title: src.asset_title,\n      recorded_date: src.recorded_date,\n      processed_at: new Date().toISOString(),\n      execution_id: src.execution_id,\n      source_type: src.source_type,\n      source_url: src.media_url || null,\n      audio_duration_minutes: src.audio_duration_minutes,\n      diarized: src.diarized,\n      speaker_count: src.speaker_count,\n      detected_language: src.detected_language,\n      approx_words: src.approx_words,\n      intake_notes: src.notes,\n      analysis: d,\n      transcript: src.transcript,\n    },\n    file_base_name: src.file_base_name,\n  }\n};"
+      },
+      "id": "c1b72b15-f264-5968-b29c-618724d395e0",
+      "name": "Compose Nucleus Doc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.doc_title, mimeType: 'application/vnd.google-apps.document', parents: [ $('Normalize Intake').first().json.docs_folder_id ] }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "f17d2eec-a518-5614-90d6-978f745a7fa4",
+      "name": "Create Doc in Shared Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2400,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://docs.googleapis.com/v1/documents/{{ $json.id }}:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDocsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $('Compose Nucleus Doc').first().json.requests }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "e0bebe10-b32f-5c38-93f9-9241ce947af4",
+      "name": "Write Doc Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const composed = $('Compose Nucleus Doc').first().json;\nconst docId = $('Create Doc in Shared Drive').first().json.id;\nconst payload = {\n  ...composed.nucleus_payload,\n  google_doc_id: docId,\n  google_doc_url: 'https://docs.google.com/document/d/' + docId + '/edit',\n};\nreturn [{ json: payload }];"
+      },
+      "id": "aab79671-a273-50df-929d-ee053f4a5742",
+      "name": "Nucleus JSON Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "mode": "all",
+        "options": {
+          "format": true,
+          "fileName": "={{ $('Compose Nucleus Doc').first().json.file_base_name }}.json"
+        }
+      },
+      "id": "d9eef9b6-082b-57f3-a394-03af4ab0ebdd",
+      "name": "Convert to JSON File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        3100,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "name": "={{ $('Compose Nucleus Doc').first().json.file_base_name }}.json",
+        "driveId": {
+          "__rl": true,
+          "value": "={{ $('Normalize Intake').first().json.shared_drive_id }}",
+          "mode": "id"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $('Normalize Intake').first().json.json_folder_id }}",
+          "mode": "id"
+        },
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "ada7e744-0bd0-552c-9d7f-56f08f6479ff",
+      "name": "Upload JSON to Shared Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3320,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ processed_at: new Date().toISOString(), client: $('Normalize Intake').first().json.client_name, asset_type: $('Normalize Intake').first().json.asset_type, asset_title: $('Normalize Intake').first().json.asset_title, recorded_date: $('Normalize Intake').first().json.recorded_date, source_type: $('Normalize Intake').first().json.source_type, duration_minutes: $('Build Source Text').first().json.audio_duration_minutes, words: $('Build Source Text').first().json.approx_words, evidence_grade: $('Compose Nucleus Doc').first().json.nucleus_payload.analysis.evidence_grade, confidence: $('Compose Nucleus Doc').first().json.nucleus_payload.analysis.confidence_0_100, doc_url: 'https://docs.google.com/document/d/' + $('Create Doc in Shared Drive').first().json.id + '/edit', json_url: $json.webViewLink || '', execution_id: $('Normalize Intake').first().json.execution_id }) }}",
+        "options": {}
+      },
+      "id": "1638f3a8-3959-55ae-a639-a26d38e3c286",
+      "name": "Registry Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3540,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Normalize Intake').first().json.registry_sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Nucleus Intake Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "a8151e96-db5a-546f-b998-dbd416e7092c",
+      "name": "Append to Registry Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3760,
+        180
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "content": "## 1. Intake\nOne n8n-hosted form. Upload a file, paste a Drive link, paste a public URL, or paste raw email copy.\n\n**Open `Normalize Intake` first** and replace the four Google IDs at the top of the code.",
+        "height": 180,
+        "width": 420,
+        "color": 7
+      },
+      "id": "0b6d0a73-e498-545e-bc2e-fad81d5708f3",
+      "name": "Note - Intake",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Transcription\nAssemblyAI. Speaker labels ON - that is what lets the model tell prospect language from rep language.\n\nNo file-size ceiling, handles multi-hour calls. Polls every 30s, gives up after ~20 min.\n\nCredential: **Header Auth** -> name `authorization`, value = your AssemblyAI key.",
+        "height": 220,
+        "width": 460,
+        "color": 4
+      },
+      "id": "2d29a984-60c9-51b8-a6c5-fcdb63c54336",
+      "name": "Note - Transcription",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        500,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Extraction\nLLM chain + a hard JSON schema, not a free-form agent - no tools are needed, so a chain is cheaper, faster and deterministic.\n\nThe schema is the contract. Edit `Nucleus Output Schema` to change what gets extracted.",
+        "height": 200,
+        "width": 420,
+        "color": 5
+      },
+      "id": "ee06b95d-ad44-5693-86d3-36dd74de7160",
+      "name": "Note - Extraction",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1860,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Output\n**Google Doc** in the Shared Drive folder - real headings, bullets and bold via the Docs batchUpdate API.\n\n**JSON sidecar** in an ingest-inbox folder - this is what Nucleus actually eats.\n\n**Registry row** (disabled by default - create the sheet, then enable).",
+        "height": 220,
+        "width": 460,
+        "color": 3
+      },
+      "id": "5852c51b-9b77-5449-82f7-419a82958a04",
+      "name": "Note - Output",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        -60
+      ]
+    }
+  ],
+  "connections": {
+    "Form - Asset Intake": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake": {
+      "main": [
+        [
+          {
+            "node": "Route Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Source": {
+      "main": [
+        [
+          {
+            "node": "Upload Media to AssemblyAI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download From Google Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Start Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Source Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download From Google Drive": {
+      "main": [
+        [
+          {
+            "node": "Upload Media to AssemblyAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Media to AssemblyAI": {
+      "main": [
+        [
+          {
+            "node": "Start Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Transcription": {
+      "main": [
+        [
+          {
+            "node": "Wait 30s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30s": {
+      "main": [
+        [
+          {
+            "node": "Get Transcription Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Transcription Status": {
+      "main": [
+        [
+          {
+            "node": "Transcription State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcription State": {
+      "main": [
+        [
+          {
+            "node": "Build Source Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Transcription Failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Transcription Failed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 30s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Source Text": {
+      "main": [
+        [
+          {
+            "node": "Claude - Nucleus Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Claude - Nucleus Formatter",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nucleus Output Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Claude - Nucleus Formatter",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Nucleus Formatter": {
+      "main": [
+        [
+          {
+            "node": "Compose Nucleus Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Nucleus Doc": {
+      "main": [
+        [
+          {
+            "node": "Create Doc in Shared Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Doc in Shared Drive": {
+      "main": [
+        [
+          {
+            "node": "Write Doc Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Doc Content": {
+      "main": [
+        [
+          {
+            "node": "Nucleus JSON Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nucleus JSON Payload": {
+      "main": [
+        [
+          {
+            "node": "Convert to JSON File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to JSON File": {
+      "main": [
+        [
+          {
+            "node": "Upload JSON to Shared Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload JSON to Shared Drive": {
+      "main": [
+        [
+          {
+            "node": "Registry Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registry Row": {
+      "main": [
+        [
+          {
+            "node": "Append to Registry Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "executionTimeout": 3600
+  },
+  "active": false,
+  "pinData": {},
+  "tags": []
+}

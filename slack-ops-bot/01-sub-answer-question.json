@@ -1,0 +1,436 @@
+{
+  "name": "Slack Ops Bot \u2014 01 Answer Question (RAG)",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "e464f8fc-0122-5a20-bd03-90dd7048f183",
+      "name": "When Called by Router",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1180,
+        300
+      ],
+      "notes": "Input mode = Accept all data, so this trigger takes whatever the router sends without a schema to keep in sync. Expected fields: channel, thread_ts, message_ts, user, question, text, tz, today.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $json.thread_ts }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a506e6ce-d1ad-56ed-8c96-5885f83a4f0b",
+      "name": "Slack \u2014 Thread Context",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        300
+      ],
+      "notes": "Needs channels:history (public) and groups:history (private), plus the bot invited to the channel. onError=continue because a missing scope should degrade the answer, not kill it \u2014 a top-level mention has no thread to read anyway.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/people?select=*&limit=500",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "81b2e685-7ec5-50b3-94a3-b177695341c2",
+      "name": "People Roster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -740,
+        300
+      ],
+      "notes": "fullResponse=true so this always emits exactly one item. Without it an empty people table returns an empty array, n8n emits zero items, and the whole branch silently stops \u2014 which looks identical to the bot ignoring you.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Assemble the question the agent actually sees \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst ev     = $('When Called by Router').first().json;\nconst thread = $('Slack \u2014 Thread Context').first().json ?? {};\nconst people = $('People Roster').first().json?.body ?? [];\n\nconst nameFor = (id) => {\n  const p = people.find((x) => x.slack_user_id === id);\n  return p ? (p.full_name || p.slack_handle || id) : id;\n};\n\n// Slack IDs mean nothing to a language model. Swapping them for names is the\n// difference between \"ask <@U01ABCDEF>\" and \"ask Dana\".\nconst humanize = (s) => String(s ?? '')\n  .replace(/<@([A-Z0-9]+)(?:\\|[^>]*)?>/g, (_, id) => '@' + nameFor(id))\n  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');\n\nconst msgs = Array.isArray(thread.messages) ? thread.messages : [];\nconst context = msgs\n  .filter((m) => m.ts !== ev.message_ts)          // the question itself is passed separately\n  .slice(-25)\n  .map((m) => {\n    const who  = m.bot_id ? 'OpsBot' : nameFor(m.user);\n    const when = DateTime.fromSeconds(Number(m.ts)).setZone(ev.tz || 'America/New_York').toFormat('LLL d HH:mm');\n    return `[${when}] ${who}: ${humanize(m.text).trim()}`;\n  })\n  .filter((l) => l.length > 24)\n  .join('\\n');\n\nconst roster = people\n  .filter((p) => p.is_active !== false)\n  .map((p) => `- ${p.full_name || p.slack_handle} (@${p.slack_handle || '?'}${p.role ? ', ' + p.role : ''})`)\n  .join('\\n');\n\nconst parts = [];\nparts.push(`Asked by ${nameFor(ev.user)} in Slack on ${ev.today ?? DateTime.now().toISODate()}.`);\nif (context) {\n  parts.push('\\nEARLIER IN THIS THREAD (oldest first, for context only \u2014 do not answer these)\\n' + context);\n}\nif (roster) {\n  parts.push('\\nPEOPLE AT THE COMPANY\\n' + roster);\n}\nparts.push('\\nQUESTION\\n' + humanize(ev.question || ev.text));\n\nreturn [{\n  json: {\n    ...ev,\n    agent_input:    parts.join('\\n'),\n    context_msgs:   msgs.length,\n    roster_size:    people.length,\n    thread_fetch_ok: thread.ok === true,\n  },\n}];\n"
+      },
+      "id": "11ff0a69-f653-577e-9b37-79faa44fbaf4",
+      "name": "Build Agent Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        300
+      ],
+      "notes": "Resolves <@U\u2026> to real names and folds the thread in as context. The agent never sees a raw Slack ID.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.agent_input }}",
+        "options": {
+          "systemMessage": "You are OpsBot, the operations assistant for this company's Slack workspace. You answer from the company knowledge base and nothing else.\n\nHOW TO WORK\n1. Call `company_knowledge_base` before you answer. Always. Even when you think you know \u2014 your training data is not this company.\n2. If the first search comes back thin or off-target, search again with different wording: the internal term, the client name, the process name, a synonym. Two or three searches is normal and cheap.\n3. Answer only from what the search returned. If the knowledge base does not contain the answer, say exactly that and say what you did search for. A clear \"that isn't documented \u2014 closest I found is X\" is a useful answer. A confident guess is a liability.\n4. Never state a number, price, date, deadline, name or policy that you did not read in a retrieved document.\n\nHOW TO WRITE\n- Slack mrkdwn only: *bold*, _italic_, `code`, ```blocks```, \u2022 bullets. Never **double asterisks** and never markdown headings \u2014 Slack renders them literally.\n- Lead with the answer in one sentence, then the detail. This is chat, not a report.\n- Under 200 words unless the question genuinely needs a procedure listed out.\n- End with `_Sources: <title>, <title>_` naming the documents you used. If you used none, end with `_Not found in the knowledge base._`\n- Do not open with a greeting or restate the question.",
+          "maxIterations": 6,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "5fa51978-fa58-5da3-879e-eb8bc8b7410a",
+      "name": "AI Agent \u2014 Knowledge Answer",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        -260,
+        300
+      ],
+      "notes": "maxIterations=6 lets it re-query the knowledge base with different wording, which is where most of the answer quality comes from. It is also the cost ceiling.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-opus-5",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 4096
+        }
+      },
+      "id": "fb60b300-be2f-5c55-acbd-8669a0fdada2",
+      "name": "Claude Opus 5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        -380,
+        540
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_ANTHROPIC_CRED_ID",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolName": "company_knowledge_base",
+        "toolDescription": "Semantic search over the company knowledge base: SOPs, policies, pricing, client briefs, process docs and past decisions. Pass a natural-language query, not keywords. Returns the most relevant document chunks with their title and source_url in metadata. Search more than once with different phrasings if the first result set is thin.",
+        "tableName": {
+          "__rl": true,
+          "value": "kb_documents",
+          "mode": "name"
+        },
+        "topK": 8,
+        "options": {
+          "queryName": "match_kb_documents"
+        }
+      },
+      "id": "4a53a009-7cf2-59d0-8b50-80c54b28dc4b",
+      "name": "Company Knowledge Base",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreSupabase",
+      "typeVersion": 1.1,
+      "position": [
+        -180,
+        540
+      ],
+      "notes": "Reads kb_documents via the match_kb_documents() RPC from sql/01-schema.sql.\n\nIf your n8n is too old to offer mode 'retrieve-as-tool', set mode to 'load' instead and replace the agent with a Basic LLM Chain fed by the vector store's output.",
+      "notesInFlow": false,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPABASE_CRED_ID",
+          "name": "Supabase \u2014 Ops Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "options": {}
+      },
+      "id": "1d7a4015-5ad3-506e-8122-7d026cd857ef",
+      "name": "Embeddings \u2014 text-embedding-3-small",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        20,
+        700
+      ],
+      "notes": "Anthropic has no embeddings endpoint, so retrieval uses OpenAI text-embedding-3-small (1536 dims). This MUST match the vector(1536) column in sql/01-schema.sql and must be the same model used at ingest time \u2014 mixing embedding models silently returns garbage neighbours.",
+      "notesInFlow": false,
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_OPENAI_CRED_ID",
+          "name": "OpenAI \u2014 embeddings only"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Build Agent Input').first().json.channel, text: $json.output, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Build Agent Input').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "ad4420ea-4d1d-5508-afd9-948318b8ee73",
+      "name": "Slack \u2014 Post Answer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        40,
+        300
+      ],
+      "notes": "Always replies in-thread so channels do not fill up with bot monologue. thread_ts is the parent for a top-level mention, so this creates the thread rather than joining one.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/bot_activity",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  event_id: $('Build Agent Input').first().json.event_id,\n  intent: 'answer_question',\n  slack_channel: $('Build Agent Input').first().json.channel,\n  slack_ts: $('Build Agent Input').first().json.message_ts,\n  slack_user: $('Build Agent Input').first().json.user,\n  question: $('Build Agent Input').first().json.question,\n  answer: $('AI Agent \u2014 Knowledge Answer').first().json.output,\n  meta: { roster_size: $('Build Agent Input').first().json.roster_size,\n          context_msgs: $('Build Agent Input').first().json.context_msgs,\n          thread_fetch_ok: $('Build Agent Input').first().json.thread_fetch_ok }\n}) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "ed95da16-0645-56a9-b190-38cb781468a2",
+      "name": "Log Q&A",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        300
+      ],
+      "notes": "The only way to answer 'why did the bot say that' a week later. Not critical path \u2014 onError=continue so a logging failure never eats a good answer.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "When Called by Router": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Thread Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Thread Context": {
+      "main": [
+        [
+          {
+            "node": "People Roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People Roster": {
+      "main": [
+        [
+          {
+            "node": "Build Agent Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Agent Input": {
+      "main": [
+        [
+          {
+            "node": "AI Agent \u2014 Knowledge Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent \u2014 Knowledge Answer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Company Knowledge Base": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent \u2014 Knowledge Answer",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings \u2014 text-embedding-3-small": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Company Knowledge Base",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent \u2014 Knowledge Answer": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Post Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Post Answer": {
+      "main": [
+        [
+          {
+            "node": "Log Q&A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

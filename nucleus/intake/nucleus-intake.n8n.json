@@ -1,0 +1,1263 @@
+{
+  "name": "Nucleus — Client Intake → Notion + Google Doc",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nucleus-submission",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e7ab84ef-a472-5806-90d0-962307023028",
+      "name": "Webhook — Onboarding Completed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "notes": "POST from the client onboarding form on onboarding.completed.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "248f2a9c-10e1-4fb2-a769-ba9d2752f6b8",
+              "name": "cfg_notion_database_id",
+              "value": "REPLACE_NOTION_DATABASE_ID",
+              "type": "string"
+            },
+            {
+              "id": "ba26c0d5-faf5-4484-8855-21b269537fe7",
+              "name": "cfg_drive_parent_folder_id",
+              "value": "REPLACE_DRIVE_PARENT_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "8680d5fb-84a7-41a5-adbc-352a9a41d3a5",
+              "name": "cfg_webhook_secret",
+              "value": "REPLACE_WEBHOOK_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "dd0ee71f-fd36-41a9-a658-4d1c286d2bb5",
+              "name": "cfg_slack_channel",
+              "value": "C0BSW690D4J",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f98200f7-c8db-5b12-bc92-bb717dff980b",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "The only node you edit. includeOtherFields keeps headers/body on the item.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d8d0b026-4a52-450a-98b4-fd2f8ef380cb",
+              "leftValue": "={{ $json.headers[\"x-webhook-secret\"] }}",
+              "rightValue": "={{ $json.cfg_webhook_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "b7b5f2e3-c283-5a2a-a11f-bee2cc5f0401",
+      "name": "Verify Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ],
+      "notes": "Rejects anything that is not the form. Constant-time enough for a shared secret.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"invalid webhook secret\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "b7663c25-cf7c-592a-85db-0d2537fb25b0",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $json.cfg_notion_database_id }}/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filter: { property: 'Idempotency key', rich_text: { equals: $json.body.idempotency_key || '__none__' } }, page_size: 1 }) }}"
+      },
+      "id": "5ea53825-72f2-5ac9-a9f3-e22785ff10ec",
+      "name": "Find Existing Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_NOTION_CREDENTIAL_ID",
+          "name": "Notion"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Dedupe on idempotency_key. On error the run continues and is treated as new — check the Notion property name if you see repeats.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f1e6d971-8df0-4ee0-be8c-7e220005132c",
+              "leftValue": "={{ ($json.results || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "7a9bf515-ad58-52ff-b87f-be85fd27a1d6",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, duplicate: true, notion_page_id: $json.results[0].id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "e3c91d2e-0265-5d8e-b0d8-6eb7f66a38a4",
+      "name": "Respond Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.notion.com/v1/databases/{{ $('Config').first().json.cfg_notion_database_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b8227966-5c11-5885-9688-2a30d1eae280",
+      "name": "Get Notion Schema",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        440
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_NOTION_CREDENTIAL_ID",
+          "name": "Notion"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Reads the live property names and types. Anything renamed or removed in Notion is then skipped and reported, instead of 400-ing the whole submission.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Single source of truth for what things are called in Drive: the company name,\n// verbatim. The client folder and the brief Doc both use it, so they cannot drift.\nconst body = ref('Config').first().json.body || {};\nconst raw = (body.client && body.client.company_name)\n         || (body.payload && body.payload.company_name)\n         || '';\n\n// Drive rejects these characters in names. Whitespace is collapsed so a name typed\n// with a stray double space still matches the folder created from it last time.\nconst drive_name = raw.replace(/[\\\\/:*?\"<>|]/g, '-').replace(/\\s+/g, ' ').trim()\n  || 'unknown-client';\n\n// Drive query literals are single-quoted, so a backslash or apostrophe must be\n// escaped. Without this, \"O'Brien Media\" builds a malformed q and the search either\n// errors or matches nothing — which reads exactly like \"the folder does not exist\".\nconst drive_name_q = drive_name.replace(/\\\\/g, '\\\\\\\\').replace(/'/g, \"\\\\'\");\n\nreturn [{ json: { drive_name, drive_name_q } }];"
+      },
+      "id": "88e3bf01-a4ac-5410-92b9-a2418a7008ff",
+      "name": "Derive Names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        150
+      ],
+      "notes": "Folder and Doc are both named exactly the company name. Change it here, once.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ \"name = '\" + $('Derive Names').first().json.drive_name_q + \"' and mimeType = 'application/vnd.google-apps.folder' and '\" + $('Config').first().json.cfg_drive_parent_folder_id + \"' in parents and trashed = false\" }}"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name)"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "includeItemsFromAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d66b6b4e-f896-5b53-9a86-1105880c5384",
+      "name": "Find Client Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive"
+        }
+      },
+      "notes": "Folder is named exactly the company name, so re-runs reuse it.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "de02c036-0516-48ee-848f-ba960f4ca6e9",
+              "leftValue": "={{ ($json.files || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "56913292-89df-5e66-a95a-fd2a5a0c911d",
+      "name": "Folder Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Derive Names').first().json.drive_name, mimeType: 'application/vnd.google-apps.folder', parents: [ $('Config').first().json.cfg_drive_parent_folder_id ] }) }}",
+        "options": {}
+      },
+      "id": "85b6cf02-338e-5d3f-9e37-e395ad9d222d",
+      "name": "Create Client Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        440
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Both branches land here: an existing folder (files[]) or a freshly created one (id).\nconst it = $input.first().json;\nconst id = (it.files && it.files.length) ? it.files[0].id : it.id;\nif (!id) throw new Error('Could not resolve the client Drive folder: ' + JSON.stringify(it).slice(0, 400));\nreturn [{ json: { folder_id: id, folder_url: 'https://drive.google.com/drive/folders/' + id } }];"
+      },
+      "id": "29231933-af6e-5f5e-a9c3-2a926eb44368",
+      "name": "Resolve Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Signed URLs from the intake expire in 7 days, so in-scope files are copied to Drive.\n// sales_calls (stage 5) and best_ads (stage 7) belong to the other workflow — never touched here.\nconst body = ref('Config').first().json.body || {};\nconst uploads = body.uploads || {};\nconst SKIP = new Set(['sales_calls', 'best_ads']);\nconst out = [];\nfor (const [category, rows] of Object.entries(uploads)) {\n  if (SKIP.has(category)) continue;\n  for (const row of (Array.isArray(rows) ? rows : [])) {\n    const files = Array.isArray(row && row.files) ? row.files : [row];\n    for (const f of files) {\n      if (f && f.signed_url && f.storage_path) {\n        out.push({ json: {\n          category,\n          file_name: f.file_name || 'unnamed',\n          mime_type: f.mime_type || 'application/octet-stream',\n          storage_path: f.storage_path,\n          signed_url: f.signed_url,\n        }});\n      }\n    }\n  }\n}\n// Always emit at least one item, or the rest of the workflow never runs.\nreturn out.length ? out : [{ json: { __no_assets: true } }];"
+      },
+      "id": "fe81fa6f-7e5d-5c4f-86e1-bf4798998549",
+      "name": "List Assets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "931b724d-8f35-4158-b007-d53eb838e12d",
+              "leftValue": "={{ $json.__no_assets !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d1fb0674-ef55-5a64-a0de-0b710bee1593",
+      "name": "Has Assets?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.signed_url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "03cd2326-0e4b-571e-8882-d0c064347a5a",
+      "name": "Download Asset",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "A dead signed URL must not kill the run — the gap shows up in the brief instead.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "={{ $('List Assets').item.json.category }}-{{ $('List Assets').item.json.file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive",
+          "cachedResultName": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Resolve Folder').first().json.folder_id }}"
+        },
+        "options": {}
+      },
+      "id": "44f8a828-1d6e-58b2-924c-d0e1a48b5fe2",
+      "name": "Upload Asset To Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2640,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Shared Drive? Switch Drive from 'My Drive' to the shared drive in the dropdown.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Carry storage_path forward so Normalize can match the Drive link to the payload file.\nconst src = ref('List Assets').item.json;\nconst id = $json.id || null;\nreturn { json: {\n  storage_path: src.storage_path,\n  category: src.category,\n  file_name: src.file_name,\n  drive_file_id: id,\n  drive_url: $json.webViewLink || (id ? 'https://drive.google.com/file/d/' + id + '/view' : null),\n}};"
+      },
+      "id": "0e38bc5a-00a5-590f-b4ba-f4ac5527cccf",
+      "name": "Tag Uploaded Asset",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const rows = $input.all().map(i => i.json)\n  .filter(j => j && j.__no_assets !== true && j.storage_path && j.drive_url);\nreturn rows.length ? rows.map(json => ({ json })) : [{ json: { __no_assets: true } }];"
+      },
+      "id": "dee25884-c154-51dd-9ace-810082b3d1cd",
+      "name": "Collect Assets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n/**\n * Nucleus Intake — Normalize\n * ===========================\n * n8n Code node, mode: \"Run Once for All Items\".\n *\n * Input : one item from the `nucleus-submission` webhook, passed through the\n *         `Config` Set node (so cfg_* keys sit alongside `headers` / `body`).\n * Output: one item →\n *           clean            structured, engine-aware, stage-scoped JSON\n *           notion.properties  ready for POST /v1/pages\n *           notion.children    ready for PATCH /v1/blocks/{id}/children\n *           markdown         the Google Doc body (Drive converts MD → Docs)\n *           assets           files to rehost off expiring signed URLs\n *           report           coverage %, gap list, excluded-stage manifest\n *\n * Stage map is taken from notion-schema.md, which is generated from the same\n * field definitions the form is built on. Stages 5, 6 and 7 are handled by a\n * separate workflow and are dropped here — see EXCLUDED_STAGES.\n */\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 1 · Stage scope\n// ─────────────────────────────────────────────────────────────────────────────\n\nconst EXCLUDED_STAGES = [\n  { stage: 5, title: 'Sales Call',           fields: ['sales_calls', 'sales_calls_drive'], uploads: ['sales_calls'] },\n  { stage: 6, title: 'Company & Competitors', fields: ['competitors'],                     uploads: [] },\n  { stage: 7, title: 'Existing Content',      fields: ['organic_content', 'cold_emails', 'best_ads', 'competitor_content'], uploads: ['best_ads'] },\n];\n\nconst EXCLUDED_FIELDS  = new Set(EXCLUDED_STAGES.flatMap(s => s.fields));\nconst EXCLUDED_UPLOADS = new Set(EXCLUDED_STAGES.flatMap(s => s.uploads));\nconst EXCLUDED_NUMBERS = new Set(EXCLUDED_STAGES.map(s => s.stage));\n\nconst STAGES_TOTAL = 16;\n// Every stage the form has, minus the ones another workflow owns. Derived rather than\n// listed off SECTIONS, because stage 14 renders inside the stage-13 section and would\n// otherwise be reported as out of scope while its content sat in the brief.\nconst STAGES_IN_SCOPE = Array.from({ length: STAGES_TOTAL }, (_, i) => i + 1)\n  .filter(n => !EXCLUDED_NUMBERS.has(n));\n\nconst ENGINE_LABELS = {\n  content:      'Content',\n  cold_email:   'Cold Email',\n  paid_ads:     'Paid Ads',\n  landing_page: 'Landing Page',\n};\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 2 · Field registry — the single source of truth\n//     t: text | long | number | url | email | phone | date | select | multi | bool | time\n//     engine: field only applies when that engine is active\n// ─────────────────────────────────────────────────────────────────────────────\n\nconst SECTIONS = [\n  { id: 'basics', stage: 1, title: 'Engagement Basics', fields: [\n    { k: 'name',              label: 'Contact name',            t: 'text'  },\n    { k: 'email',             label: 'Contact email',           t: 'email' },\n    { k: 'phone',             label: 'Phone',                   t: 'phone' },\n    { k: 'company_name',      label: 'Company',                 t: 'text'  },\n    { k: 'company_url',       label: 'Company URL',             t: 'url'   },\n    { k: 'engines_active',    label: 'Engines purchased',       t: 'multi', fmt: 'engines' },\n    { k: 'engagement_length', label: 'Engagement length',       t: 'select'},\n    { k: 'primary_kpi',       label: 'Primary KPI to move',     t: 'text'  },\n  ]},\n\n  { id: 'success', stage: 2, title: 'Definition of Success', fields: [\n    { k: 'no_brainer_metric', label: 'The one no-brainer metric',                t: 'text' },\n    { k: 'dont_want_to_hear', label: \"What they DON'T want to hear in month 2\",  t: 'long' },\n    { k: 'success_90',        label: '90 days from now, success looks like',     t: 'long' },\n    { k: 'biggest_obstacle',  label: 'Single biggest obstacle right now',        t: 'long' },\n  ]},\n\n  { id: 'offer', stage: 3, title: 'Offer & Economics', fields: [\n    { k: 'offer_one_sentence',    label: 'What they sell, in one sentence', t: 'long'   },\n    { k: 'core_price',            label: 'Core offer price ($)',            t: 'number' },\n    { k: 'avg_deal_ltv',          label: 'Average deal size / LTV ($)',     t: 'number' },\n    { k: 'current_mrr',           label: 'Current MRR ($)',                 t: 'number' },\n    { k: 'sales_cycle',           label: 'Typical sales cycle',             t: 'text'   },\n    { k: 'buyer_description',     label: 'Who the buyer is',                t: 'long'   },\n    { k: 'acquisition_channels',  label: 'Acquisition channels, ranked',    t: 'long'   },\n    { k: 'best_fit_example',      label: 'Best-fit customer example',       t: 'long'   },\n  ]},\n\n  { id: 'icp', stage: 4, title: 'ICP Psychology', fields: [\n    { k: 'icp_iknow',   label: 'The \"I know\" phrase',        t: 'text' },\n    { k: 'icp_wound',   label: 'The wound — one word',       t: 'text' },\n    { k: 'icp_reality', label: 'The reality word',           t: 'text' },\n    { k: 'icp_11pm',    label: 'The 11pm thought',           t: 'long' },\n    { k: 'icp_beliefs', label: 'Limiting beliefs, in their voice', t: 'long' },\n  ]},\n\n  { id: 'niches', stage: 8, title: 'Niches', fields: [\n    { k: 'niche_tier1', label: 'Tier 1 sub-niches', t: 'text' },\n    { k: 'niche_tier2', label: 'Tier 2 sub-niches', t: 'text' },\n    { k: 'niche_tier3', label: 'Tier 3 sub-niches', t: 'text' },\n  ]},\n\n  { id: 'voice', stage: 9, title: 'Voice & Guardrails', fields: [\n    { k: 'voice_adjectives', label: '5 adjectives that describe the voice', t: 'long' },\n    { k: 'voice_opposites',  label: '5 opposites — what the voice is NOT',  t: 'long' },\n    { k: 'off_limits',       label: 'Off-limits words, phrases, topics',    t: 'long' },\n    { k: 'compliance',       label: 'Compliance / regulatory constraints',  t: 'long' },\n    { k: 'proud_content',    label: 'Own content they are proud of',        t: 'long' },\n    { k: 'hated_content',    label: 'Own content they hate',               t: 'long' },\n  ]},\n\n  { id: 'proof', stage: 10, title: 'Proof & Credibility', fields: [\n    { k: 'notable_clients', label: 'Notable clients we can name', t: 'long' },\n    { k: 'case_studies',    label: 'Case studies',                t: 'long' },\n    { k: 'testimonials',    label: 'Verbatim testimonials',       t: 'long' },\n    { k: 'press',           label: 'Press / podcast appearances', t: 'long' },\n  ]},\n\n  { id: 'brand', stage: 11, title: 'Brand Assets', fields: [\n    { k: 'brand_colors',      label: 'Brand colors (hex)',      t: 'long' },\n    { k: 'brand_fonts',       label: 'Brand fonts',             t: 'long' },\n    { k: 'media_library_url', label: 'Photo / video library',   t: 'url'  },\n  ]},\n\n  { id: 'stack', stage: 12, title: 'Tech Stack', fields: [\n    { k: 'stack_crm',       label: 'CRM',                       t: 'select', other: 'stack_crm_other' },\n    { k: 'stack_email',     label: 'Email marketing',           t: 'select', other: 'stack_email_other' },\n    { k: 'stack_cal',       label: 'Calendar / scheduling',      t: 'select', other: 'stack_cal_other' },\n    { k: 'stack_content',   label: 'Content scheduling',        t: 'select', other: 'stack_content_other' },\n    { k: 'stack_web',       label: 'Website / LP builder',      t: 'select', other: 'stack_web_other' },\n    { k: 'stack_analytics', label: 'Analytics',                 t: 'select', other: 'stack_analytics_other' },\n    { k: 'stack_ads',       label: 'Ad platforms in use',       t: 'multi'  },\n  ]},\n\n  { id: 'provisioning', stage: 13, title: 'Access & Provisioning', fields: [\n    { k: 'sending_domains',         label: '5 sending domains',        t: 'long', engine: 'cold_email'   },\n    { k: 'sending_domains_flowops', label: 'FlowOps handles domains',  t: 'bool', engine: 'cold_email'   },\n    { k: 'lp_builder',              label: 'Landing page builder',     t: 'select', engine: 'landing_page' },\n    { k: 'lp_builder_url',          label: 'Builder account URL',      t: 'text',  engine: 'landing_page' },\n  ]},\n\n  { id: 'walkthrough', stage: 15, title: 'Founder Walkthrough', fields: [\n    { k: 'loom_url', label: 'Loom URL', t: 'text' },\n  ]},\n\n  { id: 'cadence', stage: 16, title: 'Cadence & Sign-off', fields: [\n    { k: 'start_date',    label: 'Engagement start date',   t: 'date'   },\n    { k: 'timezone',      label: 'Timezone',                t: 'select' },\n    { k: 'checkin_days',  label: 'Check-in days',           t: 'multi'  },\n    { k: 'checkin_start', label: 'Check-in window — from',  t: 'time'   },\n    { k: 'checkin_end',   label: 'Check-in window — to',    t: 'time'   },\n    { k: 'signature',     label: 'Signature',               t: 'text'   },\n    { k: 'acknowledge',   label: 'Accuracy acknowledged',   t: 'bool'   },\n  ]},\n];\n\n// Tool provisioning (stage 13) — engine-gated, rendered as its own table.\nconst TOOLS = [\n  { key: 'n8n',            label: 'n8n Cloud',                engine: null           },\n  { key: 'lovable',        label: 'Lovable',                  engine: null           },\n  { key: 'openrouter',     label: 'OpenRouter',               engine: null           },\n  { key: 'anthropic',      label: 'Anthropic API',            engine: null           },\n  { key: 'smartlead',      label: 'Smartlead',                engine: 'cold_email'   },\n  { key: 'apify',          label: 'Apify',                    engine: 'cold_email'   },\n  { key: 'captions',       label: 'Captions.ai',              engine: 'content'      },\n  { key: 'buffer',         label: 'Buffer / Later',           engine: 'content'      },\n  { key: 'apify_creative', label: 'Apify (creative scraping)', engine: 'paid_ads'    },\n  { key: 'canva',          label: 'Canva Pro',                engine: 'paid_ads'     },\n];\n\n// Ad account access (stage 14) — gated on the platform being selected in stage 12.\nconst AD_PLATFORMS = [\n  { key: 'meta',     label: 'Meta Ads',     stackName: 'Meta'     },\n  { key: 'google',   label: 'Google Ads',   stackName: 'Google'   },\n  { key: 'tiktok',   label: 'TikTok Ads',   stackName: 'TikTok'   },\n  { key: 'linkedin', label: 'LinkedIn Ads', stackName: 'LinkedIn' },\n  { key: 'youtube',  label: 'YouTube Ads',  stackName: 'YouTube'  },\n];\n\nconst UPLOAD_CATEGORIES = [\n  { key: 'logos',         label: 'Logo files'                 },\n  { key: 'brand_book',    label: 'Brand book'                 },\n  { key: 'proof_uploads', label: 'Revenue / result screenshots' },\n];\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 3 · Helpers\n// ─────────────────────────────────────────────────────────────────────────────\n\nconst isBlank = v =>\n  v === null || v === undefined || v === '' ||\n  (Array.isArray(v) && v.length === 0) ||\n  (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0);\n\n/** Trimmed string, or null. Also nulls out the placeholder text testers leave behind. */\nconst str = v => {\n  if (v === null || v === undefined) return null;\n  const s = String(v).trim();\n  return s === '' ? null : s;\n};\n\n/** Number, or null. Accepts \"1,200\" and \"$1200\". */\nconst num = v => {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(String(v).replace(/[^0-9.\\-]/g, ''));\n  return Number.isFinite(n) ? n : null;\n};\n\nconst bool = v => v === true || v === 'true' || v === 1;\nconst list = v => (Array.isArray(v) ? v.filter(x => !isBlank(x)) : isBlank(v) ? [] : [v]);\n\n/** \"2026-08-01\" from a date or ISO datetime; null if unparseable. */\nconst isoDate = v => {\n  const s = str(v);\n  if (!s) return null;\n  const m = s.match(/^(\\d{4}-\\d{2}-\\d{2})/);\n  return m ? m[1] : null;\n};\n\nconst isUrl = v => {\n  const s = str(v);\n  return !!s && /^https?:\\/\\/\\S+$/i.test(s);\n};\n\nconst titleCase = s => s.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase());\n\n/** Coerce a raw value according to its registry type. */\nfunction coerce(raw, t) {\n  switch (t) {\n    case 'number': return num(raw);\n    case 'bool':   return bool(raw);\n    case 'multi':  return list(raw).map(x => String(x).trim());\n    case 'date':   return isoDate(raw);\n    case 'url':    return isUrl(raw) ? str(raw) : str(raw); // keep as-is; validity flagged in report\n    default:       return str(raw);\n  }\n}\n\n/** Notion rich_text — split at 2000 chars, the hard per-element limit. */\nfunction rt(text, annotations) {\n  const s = text === null || text === undefined ? '' : String(text);\n  if (s === '') return [];\n  const out = [];\n  for (let i = 0; i < s.length; i += 1900) {\n    out.push({\n      type: 'text',\n      text: { content: s.slice(i, i + 1900) },\n      ...(annotations ? { annotations } : {}),\n    });\n  }\n  return out;\n}\n\nconst B = {\n  h1:  t => ({ object: 'block', type: 'heading_1', heading_1: { rich_text: rt(t) } }),\n  h2:  t => ({ object: 'block', type: 'heading_2', heading_2: { rich_text: rt(t) } }),\n  h3:  t => ({ object: 'block', type: 'heading_3', heading_3: { rich_text: rt(t) } }),\n  p:   t => ({ object: 'block', type: 'paragraph', paragraph: { rich_text: rt(t) } }),\n  quote: t => ({ object: 'block', type: 'quote', quote: { rich_text: rt(t) } }),\n  bullet: t => ({ object: 'block', type: 'bulleted_list_item', bulleted_list_item: { rich_text: rt(t) } }),\n  divider: () => ({ object: 'block', type: 'divider', divider: {} }),\n  callout: (t, emoji, color) => ({\n    object: 'block', type: 'callout',\n    callout: { rich_text: rt(t), icon: { type: 'emoji', emoji: emoji || 'ℹ️' }, color: color || 'gray_background' },\n  }),\n  /** \"**Label** — value\" as one bullet, label bolded. */\n  kv: (label, value) => ({\n    object: 'block', type: 'bulleted_list_item',\n    bulleted_list_item: {\n      rich_text: [\n        ...rt(label, { bold: true }),\n        ...rt(' — '),\n        ...rt(value === null || value === undefined || value === '' ? '—' : String(value)),\n      ],\n    },\n  }),\n  toggle: (t, children) => ({\n    object: 'block', type: 'toggle',\n    toggle: { rich_text: rt(t), children: children || [] },\n  }),\n  code: (text, language) => ({\n    object: 'block', type: 'code',\n    code: { rich_text: rt(text), language: language || 'json' },\n  }),\n};\n\n/** Markdown table-cell escape. */\nconst mdCell = v => {\n  if (v === null || v === undefined || v === '') return '—';\n  return String(v).replace(/\\|/g, '\\\\|').replace(/\\r?\\n+/g, ' ');\n};\n\n/** Human display for a coerced value. */\nfunction display(v, t) {\n  if (isBlank(v) && v !== false && v !== 0) return null;\n  if (t === 'bool')  return v ? 'Yes' : 'No';\n  if (t === 'multi') return v.join(' · ');\n  if (t === 'number') return typeof v === 'number' ? v.toLocaleString('en-US') : String(v);\n  return String(v);\n}\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 4 · Build the clean record\n// ─────────────────────────────────────────────────────────────────────────────\n\nfunction buildClean(body, cfg) {\n  const p        = body.payload  || {};\n  const client   = body.client   || {};\n  const engag    = body.engagement || {};\n  const sig      = body.signature  || {};\n  const uploads  = body.uploads    || {};\n\n  // Prefer the top-level normalized blocks, fall back to the flat payload.\n  const src = key => {\n    const top = {\n      name: client.name, email: client.email, phone: client.phone,\n      company_name: client.company_name, company_url: client.company_url,\n      engagement_length: engag.length, primary_kpi: engag.primary_kpi,\n      start_date: engag.start_date, timezone: engag.timezone,\n      checkin_days: engag.checkin_days, checkin_start: engag.checkin_start,\n      checkin_end: engag.checkin_end,\n      engines_active: body.engines_active,\n      signature: sig.signed_name, acknowledge: sig.acknowledged,\n    };\n    return Object.prototype.hasOwnProperty.call(top, key) && !isBlank(top[key])\n      ? top[key]\n      : p[key];\n  };\n\n  const engines = list(src('engines_active')).map(e => String(e).trim());\n  const engineOn = e => engines.includes(e);\n\n  const gaps = [];\n  const invalid = [];\n  let inScope = 0, filled = 0;\n\n  const sections = SECTIONS.map(sec => {\n    const fields = sec.fields\n      .filter(f => !f.engine || engineOn(f.engine))\n      .filter(f => !EXCLUDED_FIELDS.has(f.k))\n      .map(f => {\n        let value = coerce(src(f.k), f.t);\n        // \"Other\" is a placeholder, not an answer — the real tool sits in the companion\n        // field. Substitute it so the brief records \"Lovable\", not \"Other\".\n        let via_other = false;\n        if (f.other && value === 'Other') {\n          const spec = str(p[f.other]);\n          if (spec) { value = spec; via_other = true; }\n        }\n        const present = !isBlank(value) || value === false || value === 0;\n        inScope += 1;\n        if (present) filled += 1;\n        else gaps.push({ stage: sec.stage, section: sec.title, field: f.k, label: f.label });\n        if (f.t === 'url' && present && !isUrl(value)) {\n          invalid.push({ field: f.k, label: f.label, reason: 'not a valid http(s) URL', value });\n        }\n        const shown = f.fmt === 'engines'\n          ? list(value).map(e => ENGINE_LABELS[e] || titleCase(e)).join(' · ') || null\n          : display(value, f.t);\n        return { key: f.k, label: f.label, type: f.t, value, display: shown, present,\n                 ...(via_other ? { via_other: true, selected: 'Other' } : {}) };\n      });\n    return { id: sec.id, stage: sec.stage, title: sec.title, fields };\n  });\n\n  // ── Niche detail cards (stage 8, repeatable) ───────────────────────────────\n  const nicheRaw = p.niche_details && typeof p.niche_details === 'object' ? p.niche_details : {};\n  const niche_details = Object.entries(nicheRaw).map(([name, d]) => ({\n    sub_niche:   str(name),\n    leaders:     str((d || {}).leaders),\n    communities: str((d || {}).communities),\n    competitors: str((d || {}).competitors),\n    aspirational: str((d || {}).aspirational),\n  })).filter(n => n.sub_niche);\n  if (niche_details.length === 0) {\n    gaps.push({ stage: 8, section: 'Niches', field: 'niche_details', label: 'Niche detail cards' });\n  }\n\n  // ── Tool provisioning (stage 13) ──────────────────────────────────────────\n  const tools = TOOLS\n    .filter(t => !t.engine || engineOn(t.engine))\n    .map(t => {\n      const email = str(p['tool_' + t.key + '_email']);\n      const admin = bool(p['tool_' + t.key + '_admin']);\n      inScope += 1;\n      if (email) filled += 1;\n      else gaps.push({ stage: 13, section: 'Access & Provisioning', field: 'tool_' + t.key + '_email', label: t.label + ' — account email' });\n      return { key: t.key, label: t.label, engine: t.engine, engine_label: t.engine ? ENGINE_LABELS[t.engine] : 'All engines', account_email: email, admin_granted: admin };\n    });\n\n  // ── Ad account access (stage 14) ──────────────────────────────────────────\n  const stackAds = list(p.stack_ads).map(x => String(x).trim());\n  const ad_accounts = AD_PLATFORMS\n    .filter(a => engineOn('paid_ads') && stackAds.includes(a.stackName))\n    .map(a => {\n      const id = str(p['ad_' + a.key + '_id']);\n      inScope += 1;\n      if (id) filled += 1;\n      else gaps.push({ stage: 14, section: 'Ad Account Access', field: 'ad_' + a.key + '_id', label: a.label + ' — account ID' });\n      return {\n        key: a.key, label: a.label,\n        account_id: id,\n        admin_granted: bool(p['ad_' + a.key + '_admin']),\n        access_granted_on: isoDate(p['ad_' + a.key + '_date']),\n      };\n    });\n\n  // ── Uploads (stage 10 + 11) — signed URLs expire, so these get rehosted ───\n  const assets = [];\n  const upload_summary = UPLOAD_CATEGORIES.map(c => {\n    if (EXCLUDED_UPLOADS.has(c.key)) return null;\n    const rows = list(uploads[c.key]);\n    const files = [];\n    rows.forEach(row => {\n      // Two shapes appear in the payload: a bare file, or a group with .files[].\n      const inner = row && Array.isArray(row.files) ? row.files : [row];\n      inner.filter(f => f && (f.storage_path || f.signed_url)).forEach(f => {\n        const rec = {\n          category: c.key, category_label: c.label,\n          file_name: str(f.file_name) || 'unnamed',\n          mime_type: str(f.mime_type),\n          size_bytes: num(f.size_bytes),\n          storage_path: str(f.storage_path),\n          signed_url: str(f.signed_url),\n          signed_url_expires_at: str(f.signed_url_expires_at),\n        };\n        files.push(rec);\n        if (rec.signed_url) assets.push(rec);\n      });\n    });\n    return { key: c.key, label: c.label, count: files.length, files };\n  }).filter(Boolean);\n\n  // ── Excluded stages manifest — what was dropped, and how much of it ───────\n  const excluded = EXCLUDED_STAGES.map(s => ({\n    stage: s.stage,\n    title: s.title,\n    fields: s.fields.map(f => ({\n      field: f,\n      items: Array.isArray(p[f]) ? p[f].length : (isBlank(p[f]) ? 0 : 1),\n    })),\n    uploads: s.uploads.map(u => ({\n      category: u,\n      groups: list(uploads[u]).length,\n      files: list(uploads[u]).reduce((n, g) => n + (Array.isArray(g && g.files) ? g.files.length : 0), 0),\n    })),\n  }));\n\n  const companyName = str(src('company_name')) || 'Unknown Company';\n  const slug        = str(client.client_slug) || str(p.client_slug) ||\n                      companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n\n  // Stage 6 is excluded from the brief, but the competitor names and links are wanted\n  // in Notion. Read straight off the raw payload so nothing re-enters the document.\n  const competitors = list(p.competitors).map(x => ({\n    name: str((x || {}).name),\n    url:  str((x || {}).url),\n  })).filter(x => x.name || x.url);\n\n  // The form has no keywords field. Niche tiers are the client's own target-market\n  // terms — the nearest real source — deduped and flagged as derived, never as given.\n  // Commas separate the terms, except inside parentheses — \"Home service business\n  // owners (hardscaping, landscaping, roofing)\" is one term, not four.\n  const splitTerms = v => String(v || '')\n    .replace(/\\(([^)]*)\\)/g, (m, inner) => '(' + inner.replace(/,/g, '\\u0000') + ')')\n    .split(/[;\\n,]/)\n    .map(x => x.replace(/\\u0000/g, ',').trim());\n\n  const keywords = Array.from(new Set(\n    [p.niche_tier1, p.niche_tier2, p.niche_tier3]\n      .flatMap(splitTerms)\n      .concat(Object.keys(p.niche_details && typeof p.niche_details === 'object' ? p.niche_details : {}))\n      .map(x => String(x).trim())\n      .filter(x => x && x.toLowerCase() !== 'n/a')\n  ));\n\n  const coverage = inScope ? Math.round((filled / inScope) * 100) : 0;\n\n  return {\n    meta: {\n      schema_version: '1.0',\n      event: str(body.event) || 'onboarding.completed',\n      idempotency_key: str(body.idempotency_key),\n      submitted_at: str(body.submitted_at) || str(p.submitted_at),\n      processed_at: new Date().toISOString(),\n      stages_total: STAGES_TOTAL,\n      stages_in_scope: STAGES_IN_SCOPE,\n      stages_excluded: EXCLUDED_STAGES.map(s => s.stage),\n    },\n    client: {\n      company_name: companyName,\n      client_slug: slug,\n      company_url: str(src('company_url')),\n      contact_name: str(src('name')),\n      contact_email: str(src('email')),\n      contact_phone: str(src('phone')),\n    },\n    engines: {\n      active: engines,\n      active_labels: engines.map(e => ENGINE_LABELS[e] || titleCase(e)),\n      all: Object.keys(ENGINE_LABELS).map(e => ({ key: e, label: ENGINE_LABELS[e], active: engineOn(e) })),\n    },\n    cadence: {\n      timezone: str(src('timezone')),\n      start_date: isoDate(src('start_date')),\n      engagement_length: str(src('engagement_length')),\n      checkin_days: list(src('checkin_days')),\n      checkin_window: (() => {\n        const a = str(src('checkin_start')), b = str(src('checkin_end'));\n        return a && b ? a + '–' + b : (a || b || null);\n      })(),\n    },\n    sections,\n    niche_details,\n    tools,\n    ad_accounts,\n    uploads: upload_summary,\n    signature: {\n      signed_name: str(src('signature')),\n      acknowledged: bool(src('acknowledge')),\n      signed_at: str(body.submitted_at) || str(p.submitted_at),\n    },\n    excluded,\n    competitors,\n    keywords,\n    keywords_source: 'derived from niche tiers (stage 8) — the form does not collect keywords',\n    report: {\n      coverage_percent: coverage,\n      fields_in_scope: inScope,\n      fields_filled: filled,\n      gap_count: gaps.length,\n      gaps,\n      invalid,\n    },\n    _assets: assets,\n  };\n}\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 7 · Cold emails (stage 7) — its own document\n//     Stage 7 is excluded from the brief on purpose. This reads cold_emails[]\n//     straight off the raw payload so the samples get their own Doc without\n//     leaking stage-7 content back into the main brief.\n// ─────────────────────────────────────────────────────────────────────────────\n\nfunction buildColdEmailDoc(body, clean) {\n  const rows = list((body.payload || {}).cold_emails).map(e => ({\n    subject:    str((e || {}).subject),\n    body:       str((e || {}).body),\n    reply_rate: str((e || {}).reply_rate),\n    why:        str((e || {}).why),\n  })).filter(e => e.subject || e.body);\n\n  const doc_name = 'Cold Emails';\n  if (!rows.length) return { count: 0, doc_name, markdown: null, emails: [] };\n\n  // Email bodies carry their own line breaks. A blockquote keeps them visible in\n  // the Doc; the JSON appendix keeps them byte-exact for whatever reads this.\n  const quote = text => String(text || '')\n    .split(/\\r?\\n/)\n    .map(l => (l.trim() === '' ? '>' : '> ' + l))\n    .join('\\n');\n\n  const L = [];\n  L.push('# ' + clean.client.company_name + ' — Cold Emails');\n  L.push('');\n  L.push('_' + rows.length + ' verbatim sample' + (rows.length === 1 ? '' : 's') +\n         ' from the onboarding submission, stage 07. Copy is reproduced exactly as the client entered it — do not edit by hand._');\n  L.push('');\n  L.push('| | |');\n  L.push('|---|---|');\n  L.push('| **Client** | ' + mdCell(clean.client.company_name) + ' |');\n  L.push('| **Client slug** | `' + clean.client.client_slug + '` |');\n  L.push('| **Submitted** | ' + mdCell(clean.meta.submitted_at) + ' |');\n  L.push('| **Samples** | ' + rows.length + ' |');\n  L.push('');\n\n  rows.forEach((e, i) => {\n    L.push('## Email ' + (i + 1) + (e.subject ? ' · ' + e.subject : ''));\n    L.push('');\n    L.push('| Field | Value |');\n    L.push('|---|---|');\n    L.push('| Subject line | ' + mdCell(e.subject) + ' |');\n    L.push('| Reply rate | ' + mdCell(e.reply_rate) + ' |');\n    L.push('');\n    L.push('### Body');\n    L.push('');\n    L.push(e.body ? quote(e.body) : '_Not provided._');\n    L.push('');\n    L.push('### Why it worked');\n    L.push('');\n    L.push(e.why || '_Not provided._');\n    L.push('');\n  });\n\n  L.push('## Machine-readable record');\n  L.push('');\n  L.push('The samples as JSON, with bodies byte-exact. Same extraction rule as the intake brief: slice between the sentinel lines, drop any line that is only a code-fence marker, then parse.');\n  L.push('');\n  L.push('NUCLEUS_JSON_BEGIN');\n  L.push('```json');\n  L.push(JSON.stringify({\n    meta: {\n      schema_version: clean.meta.schema_version,\n      document: 'cold_emails',\n      stage: 7,\n      idempotency_key: clean.meta.idempotency_key,\n      submitted_at: clean.meta.submitted_at,\n      processed_at: clean.meta.processed_at,\n    },\n    client: clean.client,\n    count: rows.length,\n    emails: rows,\n  }, null, 2));\n  L.push('```');\n  L.push('NUCLEUS_JSON_END');\n  L.push('');\n  L.push('---');\n  L.push('');\n  L.push('_Nucleus · Cold Emails · schema v' + clean.meta.schema_version +\n         ' · idempotency key `' + mdCell(clean.meta.idempotency_key) + '`_');\n  L.push('');\n\n  return { count: rows.length, doc_name, markdown: L.join('\\n'), emails: rows };\n}\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 5 · Google Doc body (Markdown — Drive converts MD → Docs on upload)\n// ─────────────────────────────────────────────────────────────────────────────\n\nfunction buildMarkdown(c) {\n  const L = [];\n  const pad = n => String(n).padStart(2, '0');\n\n  L.push('# ' + c.client.company_name + ' — Nucleus Intake Brief');\n  L.push('');\n  L.push('_Source of truth for the Nucleus build. Generated from the signed onboarding submission — do not edit by hand; re-run the intake workflow instead._');\n  L.push('');\n  L.push('| | |');\n  L.push('|---|---|');\n  L.push('| **Client slug** | `' + c.client.client_slug + '` |');\n  L.push('| **Engines active** | ' + (c.engines.active_labels.join(' · ') || '—') + ' |');\n  L.push('| **Engagement** | ' + mdCell(c.cadence.engagement_length) + ', from ' + mdCell(c.cadence.start_date) + ' |');\n  L.push('| **Submitted** | ' + mdCell(c.meta.submitted_at) + ' |');\n  L.push('| **Coverage** | ' + c.report.coverage_percent + '% (' + c.report.fields_filled + '/' + c.report.fields_in_scope + ' in-scope fields) |');\n  L.push('| **Open gaps** | ' + c.report.gap_count + ' |');\n  L.push('| **Stages in this brief** | ' + c.meta.stages_in_scope.map(pad).join(', ') + ' |');\n  L.push('| **Stages handled elsewhere** | ' + c.meta.stages_excluded.map(pad).join(', ') + ' |');\n  L.push('');\n\n  // Engine matrix — inactive engines are shown, deliberately empty.\n  L.push('## Engine Scope');\n  L.push('');\n  L.push('| Engine | Status |');\n  L.push('|---|---|');\n  c.engines.all.forEach(e => L.push('| ' + e.label + ' | ' + (e.active ? '**Active**' : 'Not purchased') + ' |'));\n  L.push('');\n\n  // Registry-driven sections.\n  c.sections.forEach(sec => {\n    L.push('## ' + pad(sec.stage) + ' · ' + sec.title);\n    L.push('');\n    const short = sec.fields.filter(f => f.type !== 'long');\n    const long  = sec.fields.filter(f => f.type === 'long');\n\n    if (short.length) {\n      L.push('| Field | Value |');\n      L.push('|---|---|');\n      short.forEach(f => L.push('| ' + mdCell(f.label) + ' | ' + mdCell(f.display) + ' |'));\n      L.push('');\n    }\n    long.forEach(f => {\n      L.push('### ' + f.label);\n      L.push('');\n      L.push(f.present ? String(f.value) : '_Not provided._');\n      L.push('');\n    });\n\n    // Section-specific repeatables.\n    if (sec.id === 'niches') {\n      L.push('### Niche detail cards');\n      L.push('');\n      if (!c.niche_details.length) {\n        L.push('_None provided._');\n        L.push('');\n      } else {\n        c.niche_details.forEach(n => {\n          L.push('#### ' + n.sub_niche);\n          L.push('');\n          L.push('- **Thought leaders:** ' + mdCell(n.leaders));\n          L.push('- **Communities:** ' + mdCell(n.communities));\n          L.push('- **Direct competitors:** ' + mdCell(n.competitors));\n          L.push('- **Aspirational figures:** ' + mdCell(n.aspirational));\n          L.push('');\n        });\n      }\n    }\n\n    if (sec.id === 'brand') {\n      L.push('### Uploaded brand & proof files');\n      L.push('');\n      const withFiles = c.uploads.filter(u => u.count > 0);\n      if (!withFiles.length) {\n        L.push('_No files uploaded._');\n        L.push('');\n      } else {\n        L.push('| Category | File | Type | Size | Rehosted link |');\n        L.push('|---|---|---|---|---|');\n        c.uploads.forEach(u => u.files.forEach(f => {\n          const mb = f.size_bytes ? (f.size_bytes / 1048576).toFixed(2) + ' MB' : '—';\n          const link = f.drive_url ? '[open](' + f.drive_url + ')' : '_pending_';\n          L.push('| ' + mdCell(u.label) + ' | ' + mdCell(f.file_name) + ' | ' + mdCell(f.mime_type) + ' | ' + mb + ' | ' + link + ' |');\n        }));\n        L.push('');\n      }\n    }\n\n    if (sec.id === 'provisioning') {\n      L.push('### Tool accounts');\n      L.push('');\n      L.push('| Tool | Applies to | Account email | Admin granted |');\n      L.push('|---|---|---|---|');\n      c.tools.forEach(t => L.push('| ' + mdCell(t.label) + ' | ' + mdCell(t.engine_label) + ' | ' + mdCell(t.account_email) + ' | ' + (t.admin_granted ? 'Yes' : 'No') + ' |'));\n      L.push('');\n\n      L.push('## 14 · Ad Account Access');\n      L.push('');\n      if (!c.engines.all.find(e => e.key === 'paid_ads').active) {\n        L.push('_Paid Ads engine not purchased — section intentionally empty._');\n        L.push('');\n      } else if (!c.ad_accounts.length) {\n        L.push('_No ad platforms selected in stage 12._');\n        L.push('');\n      } else {\n        L.push('| Platform | Account ID | Admin granted | Access granted on |');\n        L.push('|---|---|---|---|');\n        c.ad_accounts.forEach(a => L.push('| ' + mdCell(a.label) + ' | ' + mdCell(a.account_id) + ' | ' + (a.admin_granted ? 'Yes' : 'No') + ' | ' + mdCell(a.access_granted_on) + ' |'));\n        L.push('');\n      }\n    }\n  });\n\n  // Coverage & gaps — mirrors the Nucleus evidence-grading convention.\n  L.push('## Coverage & Gaps');\n  L.push('');\n  L.push(c.report.coverage_percent + '% of in-scope fields answered (' + c.report.fields_filled + ' of ' + c.report.fields_in_scope + '). Every row below is a seat held for an answer that does not exist yet — treat anything derived from a gap as hypothesis, not evidence.');\n  L.push('');\n  if (!c.report.gaps.length) {\n    L.push('_No gaps. Every in-scope field was answered._');\n  } else {\n    L.push('| Stage | Section | Missing field |');\n    L.push('|---|---|---|');\n    c.report.gaps.forEach(g => L.push('| ' + pad(g.stage) + ' | ' + mdCell(g.section) + ' | ' + mdCell(g.label) + ' |'));\n  }\n  L.push('');\n  if (c.report.invalid.length) {\n    L.push('### Values that need a human look');\n    L.push('');\n    L.push('| Field | Problem | Value |');\n    L.push('|---|---|---|');\n    c.report.invalid.forEach(i => L.push('| ' + mdCell(i.label) + ' | ' + mdCell(i.reason) + ' | ' + mdCell(i.value) + ' |'));\n    L.push('');\n  }\n\n  // Excluded stages — say what was dropped, never silently truncate.\n  L.push('## Handled By Another Workflow');\n  L.push('');\n  L.push('Stages 5, 6 and 7 are deliberately absent from this brief. They are processed separately and must not be re-derived from here. Counts are what the submission actually carried.');\n  L.push('');\n  L.push('One exception: the stage-7 cold-email samples are written to their own document, `Cold Emails`, in the same client folder. Everything else in stages 5-7 belongs to another workflow.');\n  L.push('');\n  L.push('| Stage | Title | Contents received |');\n  L.push('|---|---|---|');\n  c.excluded.forEach(s => {\n    const bits = s.fields.map(f => f.field + ': ' + f.items)\n      .concat(s.uploads.map(u => u.category + ' files: ' + u.files));\n    L.push('| ' + pad(s.stage) + ' | ' + mdCell(s.title) + ' | ' + mdCell(bits.join(' · ')) + ' |');\n  });\n  L.push('');\n\n  // Machine-readable appendix. Same payload as the Notion code block, so whichever of\n  // the two Nucleus reads, it parses identical data. stripInternal() is what keeps the\n  // expiring signed URLs out of a document that will outlive them by years.\n  L.push('## Machine-readable record');\n  L.push('');\n  L.push('Everything above as JSON — this is what Nucleus parses; the prose is for humans.');\n  L.push('');\n  L.push('To extract: slice the text between the two sentinel lines below, drop any line that is only a code-fence marker, then parse. Google Drive consumes the fence as Markdown syntax when it converts this file to a Doc, so those markers are present in the source and absent in the Doc — the sentinel lines survive both.');\n  L.push('');\n  L.push('NUCLEUS_JSON_BEGIN');\n  L.push('```json');\n  L.push(JSON.stringify(stripInternal(c), null, 2));\n  L.push('```');\n  L.push('NUCLEUS_JSON_END');\n  L.push('');\n\n  L.push('---');\n  L.push('');\n  L.push('_Nucleus Intake · schema v' + c.meta.schema_version + ' · processed ' + c.meta.processed_at + ' · idempotency key `' + mdCell(c.meta.idempotency_key) + '`_');\n  L.push('');\n  return L.join('\\n');\n}\n\n// ─────────────────────────────────────────────────────────────────────────────\n// 6 · Notion\n// ─────────────────────────────────────────────────────────────────────────────\n\n/**\n * Notion properties, written against the database's LIVE schema.\n *\n * Every value is addressed by a list of candidate property names and written to\n * whichever of them the database actually has, in whatever type it actually has.\n * A renamed or deleted property therefore degrades to \"not written\" — and is\n * reported in `_skipped` — instead of failing the run with a 400 validation_error.\n *\n * schema: the `properties` object from GET /v1/databases/{id}.\n *         Null means write blind using the first candidate (pre-schema behaviour).\n */\nfunction buildNotionProperties(c, databaseId, schema) {\n  const P = {};\n  const skipped = [];\n\n  const has    = name => !schema || Object.prototype.hasOwnProperty.call(schema, name);\n  const typeOf = name => (schema && schema[name] ? schema[name].type : null);\n  const isPercent = name =>\n    !!(schema && schema[name] && (schema[name].number || {}).format === 'percent');\n\n  /**\n   * Shape one value for one concrete Notion property type.\n   *\n   * A missing value is written as an explicit null (or the empty form the API wants\n   * for that type) rather than being omitted, so the column is visibly cleared\n   * instead of silently absent. Only an unwritable type returns null here.\n   */\n  function shape(type, value) {\n    const arr = Array.isArray(value) ? value.filter(v => !isBlank(v)) : null;\n    const one = arr ? arr.join(', ') : value;\n    const empty = isBlank(one) && one !== false && one !== 0;\n    switch (type) {\n      case 'title':        return { title: empty ? [] : rt(one) };\n      case 'rich_text':    return { rich_text: empty ? [] : rt(arr ? arr.join('\\n') : one) };\n      case 'url':          return { url: isUrl(arr ? arr[0] : one) ? String(arr ? arr[0] : one) : null };\n      case 'email':        return { email: (!empty && /@/.test(one)) ? String(one) : null };\n      case 'phone_number': return { phone_number: empty ? null : String(one) };\n      case 'number': {\n        const n = typeof value === 'number' ? value : num(one);\n        return { number: n === null ? null : n };\n      }\n      case 'date':         return { date: empty ? null : { start: String(one) } };\n      case 'checkbox':     return { checkbox: !!value };\n      case 'select':       return { select: empty ? null : { name: String(one).slice(0, 100) } };\n      case 'multi_select': {\n        // Commas delimit options in Notion's UI, so they are stripped from names.\n        const items = (arr || (empty ? [] : [one]))\n          .map(v => String(v).replace(/,/g, ' ').trim().slice(0, 100)).filter(Boolean);\n        return { multi_select: items.map(name => ({ name })) };\n      }\n      default: return null;   // formula, rollup, relation, status — not writable\n    }\n  }\n\n  /**\n   * Write to EVERY candidate the database has, not just the first. During a rename\n   * that fills both the old and the new column rather than leaving one stale.\n   */\n  function put(candidates, value, fallbackType) {\n    const names = candidates.filter(has);\n    if (!names.length) { skipped.push({ property: candidates[0], reason: 'not in database' }); return; }\n    names.forEach(name => {\n      let v = value;\n      if (typeOf(name) === 'number' && isPercent(name) && typeof v === 'number') v = v / 100;\n      const built = shape(typeOf(name) || fallbackType, v);\n      if (built) P[name] = built;\n      else skipped.push({ property: name, reason: 'type ' + (typeOf(name) || 'unknown') + ' is not writable by the API' });\n    });\n  }\n\n  const f = key => {\n    for (const s of c.sections) { const hit = s.fields.find(x => x.key === key); if (hit) return hit.value; }\n    return null;\n  };\n\n  put(['Company'],                                  c.client.company_name,  'title');\n  put(['Client slug'],                              c.client.client_slug,   'rich_text');\n  put(['Client Website', 'Company URL', 'Website'], c.client.company_url,   'url');\n  put(['Contact name'],                             c.client.contact_name,  'rich_text');\n  put(['Contact email'],                            c.client.contact_email, 'email');\n  put(['Phone number', 'Phone', 'Contact phone'],   c.client.contact_phone, 'phone_number');\n\n  put(['Engines'],           c.engines.active_labels,     'multi_select');\n  put(['Engagement length'], c.cadence.engagement_length, 'select');\n  put(['Start date'],        c.cadence.start_date,        'date');\n  put(['Timezone'],          c.cadence.timezone,          'select');\n  put(['Check-in days'],     c.cadence.checkin_days,      'multi_select');\n  put(['Check-in window'],   c.cadence.checkin_window,    'rich_text');\n\n  put(['Primary KPI'],  f('primary_kpi'),  'rich_text');\n  put(['Core price'],   f('core_price'),   'number');\n  put(['Avg deal LTV'], f('avg_deal_ltv'), 'number');\n  put(['Current MRR'],  f('current_mrr'),  'number');\n  put(['Sales cycle'],  f('sales_cycle'),  'rich_text');\n\n  // The form collects no keywords. The niche tiers are the client's own target-market\n  // terms and the nearest real source, so they are used and labelled as derived.\n  put(['Keywords'], c.keywords, 'multi_select');\n\n  // Competitors are stage 6, excluded from the brief. Narrow, deliberate exception:\n  // the names and links reach Notion and nowhere else.\n  put(['Competitors'],      c.competitors.map(x => (x.url ? x.name + ' — ' + x.url : x.name)), 'rich_text');\n  put(['Competitor links'], c.competitors.map(x => x.url).filter(Boolean),                     'rich_text');\n\n  put(['Submitted at'],    c.meta.submitted_at,      'date');\n  put(['Idempotency key'], c.meta.idempotency_key,   'rich_text');\n  put(['Coverage %', 'Coverage'], c.report.coverage_percent, 'number');\n  put(['Open gaps', 'Gaps'],      c.report.gap_count,        'number');\n  put(['Signed by'],       c.signature.signed_name,  'rich_text');\n  put(['Acknowledged'],    c.signature.acknowledged, 'checkbox');\n  put(['Status'],          'Intake received',        'select');\n\n  return { parent: { database_id: databaseId }, properties: P, _skipped: skipped };\n}\n\n/** The end-of-run URL patch, filtered against the same live schema. */\nfunction buildNotionPatch(schema, urls) {\n  const P = {};\n  const has = name => !schema || Object.prototype.hasOwnProperty.call(schema, name);\n  const put = (candidates, url) => {\n    if (!isUrl(url)) return;\n    candidates.filter(has).forEach(name => { P[name] = { url: String(url) }; });\n  };\n  put(['Google Doc', 'Brief'],            urls.doc);\n  put(['Assets folder', 'Drive folder'],  urls.folder);\n  put(['Cold emails doc', 'Cold Emails'], urls.cold);\n  return { properties: P };\n}\n\nfunction buildNotionChildren(c) {\n  const out = [];\n  const pad = n => String(n).padStart(2, '0');\n\n  out.push(B.callout(\n    c.client.company_name + ' · ' + (c.engines.active_labels.join(' · ') || 'no engines') +\n    ' · ' + c.report.coverage_percent + '% coverage · ' + c.report.gap_count + ' open gaps' +\n    ' · stages 5/6/7 handled by another workflow',\n    '🧬', 'blue_background'));\n\n  out.push(B.h2('Engine Scope'));\n  c.engines.all.forEach(e => out.push(B.kv(e.label, e.active ? 'Active' : 'Not purchased')));\n\n  c.sections.forEach(sec => {\n    out.push(B.h2(pad(sec.stage) + ' · ' + sec.title));\n    sec.fields.filter(f => f.type !== 'long').forEach(f => out.push(B.kv(f.label, f.display)));\n    sec.fields.filter(f => f.type === 'long').forEach(f => {\n      out.push(B.h3(f.label));\n      if (f.present) String(f.value).split(/\\n{2,}/).forEach(par => { if (par.trim()) out.push(B.p(par.trim())); });\n      else out.push(B.quote('Not provided.'));\n    });\n\n    if (sec.id === 'niches') {\n      out.push(B.h3('Niche detail cards'));\n      if (!c.niche_details.length) out.push(B.quote('None provided.'));\n      c.niche_details.forEach(n => {\n        out.push(B.toggle(n.sub_niche, [\n          B.kv('Thought leaders',    n.leaders),\n          B.kv('Communities',        n.communities),\n          B.kv('Direct competitors', n.competitors),\n          B.kv('Aspirational',       n.aspirational),\n        ]));\n      });\n    }\n\n    if (sec.id === 'brand') {\n      out.push(B.h3('Uploaded brand & proof files'));\n      const any = c.uploads.some(u => u.count > 0);\n      if (!any) out.push(B.quote('No files uploaded.'));\n      c.uploads.forEach(u => u.files.forEach(fl => {\n        const mb = fl.size_bytes ? (fl.size_bytes / 1048576).toFixed(2) + ' MB' : '—';\n        out.push(B.kv(u.label + ' · ' + fl.file_name, mb + ' · ' + (fl.mime_type || '—') + ' · ' + (fl.drive_url || 'rehost pending')));\n      }));\n    }\n\n    if (sec.id === 'provisioning') {\n      out.push(B.h3('Tool accounts'));\n      c.tools.forEach(t => out.push(B.kv(t.label + ' (' + t.engine_label + ')', (t.account_email || 'no email') + ' · admin ' + (t.admin_granted ? 'granted' : 'not granted'))));\n\n      out.push(B.h2('14 · Ad Account Access'));\n      if (!c.engines.all.find(e => e.key === 'paid_ads').active) out.push(B.quote('Paid Ads engine not purchased — section intentionally empty.'));\n      else if (!c.ad_accounts.length) out.push(B.quote('No ad platforms selected in stage 12.'));\n      else c.ad_accounts.forEach(a => out.push(B.kv(a.label, (a.account_id || 'no ID') + ' · admin ' + (a.admin_granted ? 'granted' : 'not granted') + ' · ' + (a.access_granted_on || 'no date'))));\n    }\n  });\n\n  out.push(B.divider());\n  out.push(B.h2('Coverage & Gaps'));\n  out.push(B.p(c.report.coverage_percent + '% of in-scope fields answered (' + c.report.fields_filled + ' of ' + c.report.fields_in_scope + '). Anything derived from a gap is hypothesis, not evidence.'));\n  if (!c.report.gaps.length) out.push(B.quote('No gaps. Every in-scope field was answered.'));\n  else out.push(B.toggle(\n    c.report.gap_count === 1 ? '1 open gap' : c.report.gap_count + ' open gaps',\n    c.report.gaps.slice(0, 90).map(g => B.kv(pad(g.stage) + ' · ' + g.section, g.label))));\n  if (c.report.invalid.length) {\n    const n = c.report.invalid.length;\n    out.push(B.toggle(\n      n === 1 ? '1 value needs a human look' : n + ' values need a human look',\n      c.report.invalid.slice(0, 90).map(i => B.kv(i.label, i.reason + ' — ' + i.value))));\n  }\n\n  out.push(B.h2('Handled By Another Workflow'));\n  out.push(B.p('Stages 5, 6 and 7 are deliberately absent. They are processed separately and must not be re-derived from here.'));\n  c.excluded.forEach(s => {\n    const bits = s.fields.map(fd => fd.field + ': ' + fd.items).concat(s.uploads.map(u => u.category + ' files: ' + u.files));\n    out.push(B.kv(pad(s.stage) + ' · ' + s.title, bits.join(' · ')));\n  });\n\n  out.push(B.divider());\n  out.push(B.h2('Machine-readable record'));\n  out.push(B.p('The same brief as JSON. This is what Nucleus reads — the prose above is for humans.'));\n  const json = JSON.stringify(stripInternal(c), null, 2);\n  out.push(B.toggle('nucleus-intake.json (' + json.length.toLocaleString('en-US') + ' chars)', [B.code(json, 'json')]));\n\n  return out;\n}\n\nfunction stripInternal(c) {\n  const clone = JSON.parse(JSON.stringify(c));\n  delete clone._assets;\n  // Competitors are stage 6. They exist on the in-memory record only long enough to\n  // reach a Notion property; they must never land in the brief or its JSON appendix.\n  delete clone.competitors;\n  // Signed URLs die in 7 days — never persist them as if they were durable.\n  (clone.uploads || []).forEach(u => (u.files || []).forEach(f => { delete f.signed_url; }));\n  return clone;\n}\n\n// ═══════════════════════ n8n TAIL — cut below here for local tests ═══════════\n// Reads: Config (webhook body + cfg_*), Resolve Folder, and the rehosted-asset\n// items on this node's input. Emits exactly one item.\n\nconst cfgItem = ref('Config').first().json;\nconst body    = cfgItem.body || {};\n\nlet folder = { folder_id: null, folder_url: null };\ntry { folder = ref('Resolve Folder').first().json || folder; } catch (e) { /* folder step skipped */ }\n\n// storage_path → permanent Drive link, from the rehost branch.\nconst driveByPath = {};\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  if (j.storage_path && j.drive_url) driveByPath[j.storage_path] = j.drive_url;\n}\n\nconst clean = buildClean(body, cfgItem);\n\nclean.uploads.forEach(u => u.files.forEach(f => {\n  if (f.storage_path && driveByPath[f.storage_path]) f.drive_url = driveByPath[f.storage_path];\n}));\n\nclean.drive = {\n  folder_id: folder.folder_id || null,\n  folder_url: folder.folder_url || null,\n};\n\nconst markdown = buildMarkdown(clean);\nconst children = buildNotionChildren(clean);\nconst coldEmails = buildColdEmailDoc(body, clean);\n\n// Notion accepts max 100 children per request.\nconst chunks = [];\nfor (let i = 0; i < children.length; i += 100) chunks.push(children.slice(i, i + 100));\n\n// The Doc is named exactly the company name, matching its folder. Derive Names owns\n// that string; this falls back to computing it the same way so the node still runs if\n// that step is bypassed (and so the local test harness needs no extra mock).\n// Read the live database schema so property names that were renamed in Notion\n// degrade to \"not written\" instead of 400-ing the whole run.\nlet notionSchema = null;\ntry { notionSchema = (ref('Get Notion Schema').first().json || {}).properties || null; } catch (e) { /* blind */ }\nconst notionPage = buildNotionProperties(clean, cfgItem.cfg_notion_database_id, notionSchema);\n\nlet safeName = null;\ntry { safeName = ref('Derive Names').first().json.drive_name; } catch (e) { /* not wired */ }\nif (!safeName) {\n  safeName = String(clean.client.company_name || '')\n    .replace(/[\\\\/:*?\"<>|]/g, '-').replace(/\\s+/g, ' ').trim() || 'unknown-client';\n}\n\nreturn [{\n  json: {\n    doc_name: safeName,\n    folder_id: clean.drive.folder_id,\n    folder_url: clean.drive.folder_url,\n    idempotency_key: clean.meta.idempotency_key,\n    client_slug: clean.client.client_slug,\n    company_name: clean.client.company_name,\n    report: clean.report,\n    // ONLY parent + properties. Notion rejects any other top-level key in the\n    // request body, and `Create Notion Page` stringifies this object verbatim.\n    notion_page: { parent: notionPage.parent, properties: notionPage.properties },\n    notion_schema: notionSchema,\n    notion_written: Object.keys(notionPage.properties).sort(),\n    notion_skipped: notionPage._skipped,\n    competitors: clean.competitors,\n    keywords: clean.keywords,\n    notion_chunks: chunks,\n    notion_chunk_count: chunks.length,\n    notion_block_count: children.length,\n    markdown,\n    cold_emails_doc: coldEmails,\n    clean: stripInternal(clean),\n  },\n}];\n"
+      },
+      "id": "5d50a45e-e958-5a06-9a64-1860b4eb2bd4",
+      "name": "Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        300
+      ],
+      "notes": "Source of truth. One field registry drives the clean JSON, the Notion blocks, the Google Doc and the gap report. Stages 5/6/7 are dropped here.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notion_page) }}"
+      },
+      "id": "2fa4d59e-a399-519d-9e88-5d6faa6f7f14",
+      "name": "Create Notion Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        300
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_NOTION_CREDENTIAL_ID",
+          "name": "Notion"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Notion accepts at most 100 children per append call.\nconst n = ref('Normalize').first().json;\nconst created = $input.first().json;\nif (!created.id) throw new Error('Notion page not created: ' + JSON.stringify(created).slice(0, 600));\nreturn n.notion_chunks.map((children, index) => ({ json: { page_id: created.id, index, children } }));"
+      },
+      "id": "e82822d3-d1ec-54b3-913b-9528a03b7fa3",
+      "name": "Block Chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "8501a39a-ba92-5837-a65d-393251ea9499",
+      "name": "Loop Blocks",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3960,
+        300
+      ],
+      "notes": "One chunk per iteration. Notion appends to the end of the page, so the chunks MUST be sent in order — a parallel or reordered send puts the tail of the brief above its head. Do not replace this with item batching.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/blocks/{{ $json.page_id }}/children",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ children: $json.children }) }}"
+      },
+      "id": "6aade94b-9523-5bf8-ad68-fa39f44527d3",
+      "name": "Append Blocks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        460
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_NOTION_CREDENTIAL_ID",
+          "name": "Notion"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Drive converts text/markdown to a native Google Doc on upload, which is how the\n// brief keeps real headings and tables instead of one flat wall of text.\nconst n = ref('Normalize').first().json;\nconst BOUNDARY = 'NUCLEUSMD';\nconst meta = {\n  name: n.doc_name,\n  mimeType: 'application/vnd.google-apps.document',\n  parents: [n.folder_id],\n};\nconst body =\n  '--' + BOUNDARY + '\\r\\n' +\n  'Content-Type: application/json; charset=UTF-8\\r\\n\\r\\n' +\n  JSON.stringify(meta) + '\\r\\n' +\n  '--' + BOUNDARY + '\\r\\n' +\n  'Content-Type: text/markdown; charset=UTF-8\\r\\n\\r\\n' +\n  n.markdown + '\\r\\n' +\n  '--' + BOUNDARY + '--';\nreturn [{ json: { multipart_body: body, doc_name: n.doc_name } }];"
+      },
+      "id": "1cbfafc8-44ff-5468-8f7d-b1bb3ec72b65",
+      "name": "Build Doc Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "multipart/related; boundary=NUCLEUSMD",
+        "body": "={{ $json.multipart_body }}",
+        "options": {}
+      },
+      "id": "9a4bbac2-f693-55ab-b5fc-a1c4e50dff1c",
+      "name": "Create Google Doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4400,
+        300
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Stage 7 stays out of the brief, but the cold-email samples get their own Doc.\n// No samples means no document — Drive should not collect empty files.\nconst n = ref('Normalize').first().json;\nconst ce = n.cold_emails_doc || {};\nif (!ce.count || !ce.markdown) return [{ json: { __no_cold_emails: true } }];\n\nconst BOUNDARY = 'NUCLEUSCE';\nconst meta = {\n  name: ce.doc_name,\n  mimeType: 'application/vnd.google-apps.document',\n  parents: [n.folder_id],\n};\nconst body =\n  '--' + BOUNDARY + '\\r\\n' +\n  'Content-Type: application/json; charset=UTF-8\\r\\n\\r\\n' +\n  JSON.stringify(meta) + '\\r\\n' +\n  '--' + BOUNDARY + '\\r\\n' +\n  'Content-Type: text/markdown; charset=UTF-8\\r\\n\\r\\n' +\n  ce.markdown + '\\r\\n' +\n  '--' + BOUNDARY + '--';\n\nreturn [{ json: { multipart_body: body, doc_name: ce.doc_name, count: ce.count } }];"
+      },
+      "id": "72e8a49b-bbb2-59a0-b7ed-3a60b5775551",
+      "name": "Build Cold Emails Doc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f9499a98-cb5e-4583-84d8-bfdcc45293f8",
+              "leftValue": "={{ $json.__no_cold_emails !== true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "5fea72a9-b49d-533f-9ff1-7d6071420d75",
+      "name": "Has Cold Emails?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "multipart/related; boundary=NUCLEUSCE",
+        "body": "={{ $json.multipart_body }}",
+        "options": {}
+      },
+      "id": "d27d57e2-6e01-527a-b2cc-33c9923854ce",
+      "name": "Create Cold Emails Doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5060,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "REPLACE_DRIVE_CREDENTIAL_ID",
+          "name": "Google Drive"
+        }
+      },
+      "notes": "Separate boundary from the brief upload so the two raw bodies can never be confused.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// The closing patch goes through the same schema filter as the create call, so a\n// renamed link column is skipped rather than failing a run that already succeeded.\nconst isBlank = v => v === null || v === undefined || v === '';\nconst isUrl = v => !!v && /^https?:\\/\\/\\S+$/i.test(String(v));\n\n/** The end-of-run URL patch, filtered against the same live schema. */\nfunction buildNotionPatch(schema, urls) {\n  const P = {};\n  const has = name => !schema || Object.prototype.hasOwnProperty.call(schema, name);\n  const put = (candidates, url) => {\n    if (!isUrl(url)) return;\n    candidates.filter(has).forEach(name => { P[name] = { url: String(url) }; });\n  };\n  put(['Google Doc', 'Brief'],            urls.doc);\n  put(['Assets folder', 'Drive folder'],  urls.folder);\n  put(['Cold emails doc', 'Cold Emails'], urls.cold);\n  return { properties: P };\n}\n\nconst n = ref('Normalize').first().json;\n\nlet doc = null;\ntry { doc = 'https://docs.google.com/document/d/' + ref('Create Google Doc').first().json.id + '/edit'; } catch (e) {}\nlet cold = null;\ntry {\n  const id = ref('Create Cold Emails Doc').first().json.id;\n  if (id) cold = 'https://docs.google.com/document/d/' + id + '/edit';\n} catch (e) { /* no samples, no document */ }\n\nconst patch = buildNotionPatch(n.notion_schema, { doc, folder: n.folder_url, cold });\nreturn [{ json: { patch, patch_keys: Object.keys(patch.properties) } }];"
+      },
+      "id": "33f30324-bbd1-5f80-a8ea-d403adc93235",
+      "name": "Build Notion Patch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.notion.com/v1/pages/{{ $('Block Chunks').first().json.page_id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "notionApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            }
+          ]
+        },
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.patch) }}"
+      },
+      "id": "5ab0392a-5dfd-54ed-b093-0c37ace2a1e3",
+      "name": "Finalize Notion Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4840,
+        300
+      ],
+      "credentials": {
+        "notionApi": {
+          "id": "REPLACE_NOTION_CREDENTIAL_ID",
+          "name": "Notion"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, client_slug: $('Normalize').first().json.client_slug, notion_page_id: $('Block Chunks').first().json.page_id, google_doc_id: $('Create Google Doc').first().json.id, coverage_percent: $('Normalize').first().json.report.coverage_percent, open_gaps: $('Normalize').first().json.report.gap_count, notion_blocks: $('Normalize').first().json.notion_block_count, notion_skipped: $('Normalize').first().json.notion_skipped, cold_email_samples: $('Normalize').first().json.cold_emails_doc.count }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b3b46246-a80e-54d6-bcfa-4e5bd335c3e5",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Resolve an upstream node by name, tolerating n8n's import-time renaming.\n// Pasting onto a canvas that already holds these nodes makes n8n append a digit to\n// the name AND rewrite the matching literal inside every expression. It cannot\n// rewrite a dynamic lookup, so resolving by variable keeps working either way.\nfunction ref(base) {\n  for (const name of [base, base + '1', base + '2', base + '3']) {\n    try {\n      const node = $(name);\n      if (node && node.first()) return node;\n    } catch (e) { /* not on this canvas under that name */ }\n  }\n  throw new Error(\n    'Cannot find the \"' + base + '\" node. Import this workflow into a NEW, EMPTY ' +\n    'workflow rather than pasting it onto a canvas that already contains it.'\n  );\n}\n\n// Posted after the webhook has already been answered, so this is reporting, not\n// part of the response path. Keep it skimmable: what came in, how complete it is,\n// and the four links someone would otherwise go hunting for.\nconst n   = ref('Normalize').first().json;\nconst c   = n.clean;\nconst rep = n.report;\n\nconst notionId = (ref('Block Chunks').first().json.page_id || '').replace(/-/g, '');\nconst notionUrl = notionId ? 'https://www.notion.so/' + notionId : null;\n\nlet docUrl = null;\ntry { docUrl = 'https://docs.google.com/document/d/' + ref('Create Google Doc').first().json.id + '/edit'; } catch (e) {}\n\nlet coldUrl = null;\ntry {\n  const id = ref('Create Cold Emails Doc').first().json.id;\n  if (id) coldUrl = 'https://docs.google.com/document/d/' + id + '/edit';\n} catch (e) { /* no samples, so no document */ }\n\nconst link = (url, label) => (url ? '<' + url + '|' + label + '>' : '_not created_');\nconst L = [];\n\nL.push(':dna: *New Nucleus intake — ' + c.client.company_name + '*');\nL.push([c.client.contact_name, c.client.contact_email].filter(Boolean).join(' · '));\nL.push('');\nL.push('*Engines*  ' + (c.engines.active_labels.join(' · ') || 'none'));\nL.push('*Engagement*  ' + (c.cadence.engagement_length || '?') + ' from ' + (c.cadence.start_date || '?') +\n       '  ·  check-ins ' + (c.cadence.checkin_days.join('/') || '?') + ' ' + (c.cadence.checkin_window || ''));\nL.push('*Coverage*  ' + rep.coverage_percent + '% (' + rep.fields_filled + '/' + rep.fields_in_scope + ')' +\n       '  ·  ' + rep.gap_count + (rep.gap_count === 1 ? ' open gap' : ' open gaps') +\n       (rep.invalid.length ? '  ·  ' + rep.invalid.length + ' to check' : ''));\nL.push('');\nL.push('*Brief*  ' + link(docUrl, c.client.company_name));\nL.push('*Cold emails*  ' + (n.cold_emails_doc.count\n  ? link(coldUrl, n.cold_emails_doc.count + ' sample' + (n.cold_emails_doc.count === 1 ? '' : 's'))\n  : '_none submitted_'));\nL.push('*Notion*  ' + link(notionUrl, 'record'));\nL.push('*Drive*  ' + link(n.folder_url, 'folder'));\n\n// Short gap lists are actionable; long ones are noise, so only the count shows.\nif (rep.gap_count && rep.gap_count <= 8) {\n  L.push('');\n  L.push('*Missing:*  ' + rep.gaps.map(g => g.label).join(' · '));\n} else if (rep.gap_count) {\n  L.push('');\n  L.push('*Missing:*  ' + rep.gaps.slice(0, 6).map(g => g.label).join(' · ') +\n         ' _+' + (rep.gap_count - 6) + ' more in the brief_');\n}\nif (rep.invalid.length) {\n  L.push('*Needs a look:*  ' + rep.invalid.map(i => i.label).join(' · '));\n}\nL.push('');\nL.push('_Stages 5/6/7 handled by another workflow._');\n\nreturn [{ json: { slack_text: L.join('\\n') } }];"
+      },
+      "id": "0c92fe0c-0276-51f7-996b-1fabbbf1f9b6",
+      "name": "Build Slack Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.cfg_slack_channel }}"
+        },
+        "text": "={{ $json.slack_text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "1a5d598a-d310-5ff9-98fb-bdc769299151",
+      "name": "Notify Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        5940,
+        300
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CREDENTIAL_ID",
+          "name": "Agent Augustus"
+        }
+      },
+      "notes": "Runs AFTER Respond OK, so a Slack outage can never delay or block the form's response.",
+      "notesInFlow": false,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Webhook — Onboarding Completed": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Verify Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Secret": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Page": {
+      "main": [
+        [
+          {
+            "node": "Already Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Processed?": {
+      "main": [
+        [
+          {
+            "node": "Respond Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Notion Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Notion Schema": {
+      "main": [
+        [
+          {
+            "node": "Derive Names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Derive Names": {
+      "main": [
+        [
+          {
+            "node": "Find Client Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Client Folder": {
+      "main": [
+        [
+          {
+            "node": "Folder Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Folder Exists?": {
+      "main": [
+        [
+          {
+            "node": "Resolve Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Client Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Client Folder": {
+      "main": [
+        [
+          {
+            "node": "Resolve Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Folder": {
+      "main": [
+        [
+          {
+            "node": "List Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Assets": {
+      "main": [
+        [
+          {
+            "node": "Has Assets?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Assets?": {
+      "main": [
+        [
+          {
+            "node": "Download Asset",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Asset": {
+      "main": [
+        [
+          {
+            "node": "Upload Asset To Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Asset To Drive": {
+      "main": [
+        [
+          {
+            "node": "Tag Uploaded Asset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Uploaded Asset": {
+      "main": [
+        [
+          {
+            "node": "Collect Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Assets": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Create Notion Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Notion Page": {
+      "main": [
+        [
+          {
+            "node": "Block Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Block Chunks": {
+      "main": [
+        [
+          {
+            "node": "Loop Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Blocks": {
+      "main": [
+        [
+          {
+            "node": "Build Doc Upload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Blocks": {
+      "main": [
+        [
+          {
+            "node": "Loop Blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Doc Upload": {
+      "main": [
+        [
+          {
+            "node": "Create Google Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Google Doc": {
+      "main": [
+        [
+          {
+            "node": "Build Cold Emails Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Cold Emails Doc": {
+      "main": [
+        [
+          {
+            "node": "Has Cold Emails?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Cold Emails?": {
+      "main": [
+        [
+          {
+            "node": "Create Cold Emails Doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Notion Patch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Cold Emails Doc": {
+      "main": [
+        [
+          {
+            "node": "Build Notion Patch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Notion Patch": {
+      "main": [
+        [
+          {
+            "node": "Finalize Notion Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Notion Page": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond OK": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Message": {
+      "main": [
+        [
+          {
+            "node": "Notify Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "nucleus"
+    }
+  ]
+}

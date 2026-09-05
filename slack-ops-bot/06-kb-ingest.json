@@ -1,0 +1,675 @@
+{
+  "name": "Slack Ops Bot \u2014 06 Knowledge Base Ingest",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "92030f41-b1fd-5fb0-aa73-4c1c8454fba9",
+      "name": "Manual Reindex",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1620,
+        200
+      ],
+      "notes": "Click Test workflow to index everything currently flagged needs_index = true.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 3 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cbb4ebac-e223-5ba7-a982-7eeec42ef46a",
+      "name": "Nightly 3am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1620,
+        340
+      ],
+      "notes": "Picks up anything edited in kb_source during the day. The trigger in sql/01-schema.sql sets needs_index = true on every content edit.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kb-upsert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3a7c8d67-daaa-5b88-bca6-8682559aa154",
+      "name": "Webhook \u2014 Upsert KB Doc",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1620,
+        500
+      ],
+      "notes": "POST <production-url>?k=<KB_UPSERT_KEY> with {title, category, source_url, content}.\nUpserts on title, so posting the same title again replaces that document rather than creating a duplicate. Handy for pushing docs from Notion, Drive or a script.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Validate an incoming knowledge-base upsert \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// POST <webhook-url>?k=<KB_UPSERT_KEY>\n//   { \"title\": \"...\", \"category\": \"sop\", \"source_url\": \"...\", \"content\": \"# markdown\" }\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\n\nconst inp   = $input.first().json;\nconst body  = inp.body ?? {};\nconst query = inp.query ?? {};\n\nconst expected = v('KB_UPSERT_KEY', null);\nif (!expected) throw new Error('Set the n8n variable KB_UPSERT_KEY before using this webhook.');\nif (query.k !== expected) throw new Error('Rejected: ?k= does not match KB_UPSERT_KEY.');\n\nconst title   = String(body.title ?? '').trim();\nconst content = String(body.content ?? '').trim();\nif (title.length < 3)    throw new Error('title is required (min 3 chars).');\nif (content.length < 20) throw new Error('content is required (min 20 chars of markdown).');\n\nreturn [{ json: {\n  title,\n  content,\n  category:   body.category ? String(body.category).trim() : null,\n  source_url: body.source_url ? String(body.source_url).trim() : null,\n  is_active:  body.is_active === false ? false : true,\n} }];\n"
+      },
+      "id": "7f935768-cca2-5fdf-a555-1593d82b2608",
+      "name": "Validate Upsert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1400,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/kb_source?on_conflict=title",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation,resolution=merge-duplicates"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "19aaf0fa-4766-5082-ae20-f57ef9b26bf5",
+      "name": "Upsert kb_source",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1180,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, indexed: 'queued', title: $json.title ?? null }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "78a76f77-96ed-577f-b288-5f7407e33eab",
+      "name": "Respond Queued",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -960,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/kb_source?select=id,title,category,source_url,content,updated_at&is_active=eq.true&needs_index=eq.true&order=updated_at.asc&limit=50",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6fbd1551-461f-5953-a1d5-f244df6abf46",
+      "name": "Find Dirty Docs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -740,
+        340
+      ],
+      "notes": "needs_index is set to true by a trigger on every content edit and back to false at the end of this workflow, so a reindex only ever touches what actually changed.\n\nlimit=50 per run is an embedding-cost guard. Edit 200 docs and the next four scheduled runs catch up.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Prepare each dirty document for embedding \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst docs = $input.first().json?.body ?? [];\nif (!Array.isArray(docs) || !docs.length) {\n  return [];   // nothing to index \u2014 normal on most scheduled runs\n}\n\nreturn docs.map((d) => {\n  // Every chunk gets the document's identity prepended. Without this a chunk\n  // from the middle of a doc is retrieved with no idea what it is about, and\n  // the model cites it as if it were general company policy.\n  const header = [\n    `# ${d.title}`,\n    d.category   ? `Category: ${d.category}` : null,\n    d.source_url ? `Source: ${d.source_url}` : null,\n    '',\n  ].filter((x) => x !== null).join('\\n');\n\n  return { json: {\n    source_id:  d.id,\n    title:      d.title,\n    category:   d.category ?? '',\n    source_url: d.source_url ?? '',\n    updated_at: d.updated_at,\n    content:    header + d.content,\n    chars:      (header + d.content).length,\n  } };\n});\n"
+      },
+      "id": "ac61002b-59ee-517e-b953-70eb2128b215",
+      "name": "Prepare Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        340
+      ],
+      "notes": "Prepends title/category/source to the markdown so every chunk carries its own provenance into the vector store.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/kb_documents?metadata->>source_id=eq.{{ $json.source_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "08c525f0-202f-511f-837d-1f1fb109fc9d",
+      "name": "Purge Old Chunks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -300,
+        340
+      ],
+      "notes": "Delete-then-insert, not upsert. Without this a re-index leaves the old chunks in place and the bot answers from both versions of a document at once \u2014 which reads as the bot contradicting itself and is very hard to diagnose.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Re-emit the prepared documents after the purge. The purge had to run first\n// (delete-then-insert), but an HTTP node discards whatever it was handed.\nreturn $('Prepare Documents').all();\n"
+      },
+      "id": "814ee87a-c283-5dcb-9241-df1317e68ff7",
+      "name": "Reload Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -180,
+        340
+      ],
+      "notes": "Purge Old Chunks is an HTTP node, so its output is the DELETE response \u2014 the markdown the loader needs is gone by then. This re-emits the prepared documents so the vector store gets content, not an empty 204 body.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "tableName": {
+          "__rl": true,
+          "value": "kb_documents",
+          "mode": "name"
+        },
+        "options": {
+          "queryName": "match_kb_documents"
+        }
+      },
+      "id": "d9e8519f-ebe2-5b62-b42f-183a174582b2",
+      "name": "Embed \u2192 kb_documents",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreSupabase",
+      "typeVersion": 1.1,
+      "position": [
+        -80,
+        340
+      ],
+      "notes": "Runs once per document. Chunking and metadata come from the two sub-nodes below.",
+      "notesInFlow": false,
+      "credentials": {
+        "supabaseApi": {
+          "id": "REPLACE_SUPABASE_CRED_ID",
+          "name": "Supabase \u2014 Ops Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataType": "json",
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.content }}",
+        "options": {
+          "textSplittingMode": "custom",
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "source_id",
+                "value": "={{ $json.source_id }}"
+              },
+              {
+                "name": "title",
+                "value": "={{ $json.title }}"
+              },
+              {
+                "name": "category",
+                "value": "={{ $json.category }}"
+              },
+              {
+                "name": "source_url",
+                "value": "={{ $json.source_url }}"
+              },
+              {
+                "name": "updated_at",
+                "value": "={{ $json.updated_at }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "efd29e48-09e4-53b1-98f6-41458f04ebc3",
+      "name": "Markdown Loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        -140,
+        560
+      ],
+      "notes": "source_id is what Purge Old Chunks matches on, so it must be set. title and source_url are what the agent cites.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "chunkSize": 1200,
+        "chunkOverlap": 200,
+        "options": {}
+      },
+      "id": "7882a2f4-6280-5687-863b-f786cef6cfd9",
+      "name": "Split ~1200 chars",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        -140,
+        760
+      ],
+      "notes": "1200/200 suits SOPs and policy docs: big enough to hold a whole procedure step, overlapping enough that a step split across chunks is still retrievable. Change these and you must reindex everything, because old and new chunk sizes retrieve very unevenly.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "options": {}
+      },
+      "id": "1d7a4015-5ad3-506e-8122-7d026cd857ef",
+      "name": "Embeddings \u2014 text-embedding-3-small",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        60,
+        560
+      ],
+      "notes": "Anthropic has no embeddings endpoint, so retrieval uses OpenAI text-embedding-3-small (1536 dims). This MUST match the vector(1536) column in sql/01-schema.sql and must be the same model used at ingest time \u2014 mixing embedding models silently returns garbage neighbours.",
+      "notesInFlow": false,
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_OPENAI_CRED_ID",
+          "name": "OpenAI \u2014 embeddings only"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// The vector store node's output is the inserted chunks, not the source rows,\n// so re-read the source list to know which kb_source rows to stamp.\nconst docs = $('Prepare Documents').all().map((i) => i.json);\nreturn docs.map((d) => ({ json: { source_id: d.source_id, title: d.title, chars: d.chars } }));\n"
+      },
+      "id": "0c9b9c37-4aa4-5bbe-a7b6-d2833bb82523",
+      "name": "Collect Indexed Docs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        140,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/kb_source?id=eq.{{ $json.source_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ needs_index: false, indexed_at: new Date().toISOString() }) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6a5c4909-b6df-50ad-8197-3c7fee6d9b59",
+      "name": "Mark Indexed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        340
+      ],
+      "notes": "Clears the flag only after the chunks are in. A failure earlier leaves needs_index = true and the next run retries it.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst rows = $('Collect Indexed Docs').all().map((i) => i.json);\nif (!rows.length) return [];\nconst total = rows.reduce((a, r) => a + (r.chars || 0), 0);\nconst L = [];\nL.push(`*Knowledge base reindexed* \u2014 ${rows.length} document${rows.length === 1 ? '' : 's'}, ${Math.round(total / 1000)}k characters`);\nrows.slice(0, 20).forEach((r) => L.push(`\u2022 ${r.title}`));\nif (rows.length > 20) L.push(`_\u2026and ${rows.length - 20} more_`);\nreturn [{ json: { slack_text: L.join('\\n') } }];\n"
+      },
+      "id": "5eed1e74-7c2b-5f78-a4ce-e8a8c393d4b3",
+      "name": "Build Index Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $vars.OPS_CHANNEL_ID, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "b726aac4-1828-5d93-9d93-ef07b6f3ad13",
+      "name": "Slack \u2014 Report Reindex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        800,
+        340
+      ],
+      "notes": "Optional. Delete this node, or leave OPS_CHANNEL_ID unset, if you do not want a nightly message.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Manual Reindex": {
+      "main": [
+        [
+          {
+            "node": "Find Dirty Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nightly 3am": {
+      "main": [
+        [
+          {
+            "node": "Find Dirty Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook \u2014 Upsert KB Doc": {
+      "main": [
+        [
+          {
+            "node": "Validate Upsert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Upsert": {
+      "main": [
+        [
+          {
+            "node": "Upsert kb_source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert kb_source": {
+      "main": [
+        [
+          {
+            "node": "Respond Queued",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Queued": {
+      "main": [
+        [
+          {
+            "node": "Find Dirty Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Dirty Docs": {
+      "main": [
+        [
+          {
+            "node": "Prepare Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Documents": {
+      "main": [
+        [
+          {
+            "node": "Purge Old Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Purge Old Chunks": {
+      "main": [
+        [
+          {
+            "node": "Reload Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reload Documents": {
+      "main": [
+        [
+          {
+            "node": "Embed \u2192 kb_documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Markdown Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Embed \u2192 kb_documents",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split ~1200 chars": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Markdown Loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings \u2014 text-embedding-3-small": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Embed \u2192 kb_documents",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed \u2192 kb_documents": {
+      "main": [
+        [
+          {
+            "node": "Collect Indexed Docs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Indexed Docs": {
+      "main": [
+        [
+          {
+            "node": "Mark Indexed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Indexed": {
+      "main": [
+        [
+          {
+            "node": "Build Index Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Index Report": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Report Reindex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

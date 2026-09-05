@@ -1,0 +1,486 @@
+{
+  "name": "Competitor Landscape Discovery (GHL -> Apify -> Google Docs)",
+  "nodes": [
+    {
+      "name": "Webhook - GHL Form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1180,
+        300
+      ],
+      "webhookId": "competitor-landscape",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "competitor-landscape",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "name": "Parse Competitors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -960,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Parse body.Competitors (\"Name: URL\" pairs, split by comma/semicolon/newline)\n// into one item per competitor. Full webhook body is preserved as submission_data.\nconst input = $input.first().json;\nconst body = input.body || input;\nconst submission = { ...body };\nconst raw = (body.Competitors === undefined || body.Competitors === null) ? '' : String(body.Competitors).trim();\n\nconst items = [];\nif (raw) {\n  const entries = raw.split(/[,;\\n]+/).map(e => e.trim()).filter(Boolean);\n  for (const entry of entries) {\n    let name = '';\n    let url = '';\n    // \"Name: https://...\" \u2014 lazy prefix stops before the URL, optional \": \" separator\n    const m = entry.match(/^(.*?):?\\s*(https?:\\/\\/\\S+)\\s*$/i);\n    if (m) {\n      name = m[1].replace(/[:\\-\u2013]\\s*$/, '').trim();\n      url = m[2].trim();\n    } else if (/^[\\w.-]+\\.[a-z]{2,}(\\/\\S*)?$/i.test(entry)) {\n      url = 'https://' + entry; // bare domain, no scheme\n    } else {\n      continue; // not parseable as a competitor\n    }\n    let domain = '';\n    try { domain = new URL(url).hostname.replace(/^www\\./i, '').toLowerCase(); } catch (e) { continue; }\n    if (!name) name = domain;\n    items.push({ json: { valid: true, name, url, domain, submission_data: submission } });\n  }\n}\n\nif (items.length === 0) {\n  return [{ json: { valid: false, submission_data: submission } }];\n}\nreturn items;"
+      }
+    },
+    {
+      "name": "Has Competitors?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -740,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "valid-check",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Respond - Skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -520,
+        480
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'skipped', reason: 'No sample competitor provided', submission_data: $json.submission_data }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "name": "Apify - Crawl Sample Homepage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -520,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "notes": "One run per sample competitor. Cheerio crawler, homepage only. On failure the error item passes through and industry falls back to General Services.",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~website-content-crawler/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "120"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ startUrls: [{ url: $json.url }], crawlerType: 'cheerio', maxCrawlPages: 1, maxCrawlDepth: 0, maxResults: 1, proxyConfiguration: { useApifyProxy: true }, removeElementsCssSelector: 'script, style, noscript, svg', saveMarkdown: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Apify API"
+        }
+      }
+    },
+    {
+      "name": "Classify Industry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -300,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Mode: Run Once for Each Item.\n// Input item = one dataset row from apify/website-content-crawler (or an error object\n// if the crawl failed and the HTTP node continued). Original competitor is recovered\n// via paired-item linking from Parse Competitors.\nconst page = $json;\nlet sample = {};\ntry { sample = $('Parse Competitors').item.json; } catch (e) { /* pairing lost; degrade gracefully */ }\n\nconst textParts = [];\nif (page.metadata) {\n  textParts.push(page.metadata.title || '');\n  textParts.push(page.metadata.description || '');\n  textParts.push(Array.isArray(page.metadata.keywords) ? page.metadata.keywords.join(' ') : (page.metadata.keywords || ''));\n}\ntextParts.push(String(page.text || '').slice(0, 5000));\nconst text = textParts.join(' ').toLowerCase();\n\nconst industryMap = [\n  { label: 'Hardscaping & Landscaping Services', keys: ['hardscap', 'landscap', 'paver', 'patio', 'retaining wall', 'lawn care', 'outdoor living', 'sod ', 'mulch'] },\n  { label: 'Roofing Services', keys: ['roofing', 'roof repair', 'roof replacement', 'shingle', 'gutter'] },\n  { label: 'Plumbing Services', keys: ['plumbing', 'plumber', 'drain cleaning', 'water heater', 'sewer'] },\n  { label: 'HVAC Services', keys: ['hvac', 'heating and cooling', 'air conditioning', 'furnace', 'ac repair', 'heat pump'] },\n  { label: 'Electrical Services', keys: ['electrician', 'electrical contractor', 'wiring', 'panel upgrade'] },\n  { label: 'Concrete & Masonry', keys: ['concrete', 'masonry', 'driveway', 'foundation repair', 'stamped'] },\n  { label: 'General Construction & Remodeling', keys: ['general contractor', 'remodel', 'renovation', 'construction', 'kitchen and bath', 'home builder'] },\n  { label: 'Painting Services', keys: ['painting', 'painter', 'interior paint', 'exterior paint'] },\n  { label: 'Cleaning Services', keys: ['cleaning service', 'maid', 'janitorial', 'pressure wash', 'power wash'] },\n  { label: 'Pest Control', keys: ['pest control', 'exterminator', 'termite', 'rodent'] },\n  { label: 'Tree & Outdoor Services', keys: ['tree removal', 'tree service', 'arborist', 'stump'] },\n  { label: 'Marketing & Advertising Agency', keys: ['marketing agency', 'seo', 'lead generation', 'digital marketing', 'ppc', 'advertising agency'] },\n  { label: 'Software & Technology', keys: ['software', 'saas', 'automation platform', 'app development', 'artificial intelligence', ' api '] },\n  { label: 'Legal Services', keys: ['law firm', 'attorney', 'lawyer', 'legal services'] },\n  { label: 'Real Estate', keys: ['real estate', 'realtor', 'homes for sale', 'property management'] },\n  { label: 'Financial Services', keys: ['accounting', 'bookkeeping', 'tax preparation', 'financial advisor', 'lending', 'business funding'] }\n];\n\nlet best = null;\nlet bestScore = 0;\nfor (const c of industryMap) {\n  let score = 0;\n  for (const k of c.keys) { score += text.split(k).length - 1; }\n  if (score > bestScore) { bestScore = score; best = c.label; }\n}\n\nconst industry = best || 'General Services';\nconst submission = sample.submission_data || {};\nconst addr = String(submission['company address'] || submission['full_address'] || '');\n\n// Prefer a location-scoped query when the form gave us an address (\"City, ST\")\nlet searchQuery = 'top ' + industry + ' companies similar to ' + (sample.name || sample.domain || '');\nconst locMatch = addr.match(/,\\s*([A-Za-z .]+,\\s*[A-Z]{2})\\b/);\nif (locMatch) searchQuery = 'best ' + industry + ' companies near ' + locMatch[1].trim();\n\nreturn { json: {\n  name: sample.name || '',\n  url: sample.url || '',\n  domain: sample.domain || '',\n  industry,\n  industry_warning: best ? null : 'Industry could not be determined for \"' + (sample.name || sample.url || 'unknown') + '\"; defaulted to General Services.',\n  search_query: searchQuery,\n  crawl_error: page.error || null,\n  homepage_excerpt: String(page.text || '').slice(0, 500),\n  submission_data: submission\n} };"
+      }
+    },
+    {
+      "name": "Apify - Google Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "notes": "One SERP run per sample competitor. Output: one item per query with organicResults[].",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~google-search-scraper/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "120"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ queries: $json.search_query, resultsPerPage: 20, maxPagesPerQuery: 1, countryCode: 'us', languageCode: 'en', mobileResults: false, saveHtml: false, includeUnfilteredResults: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Apify API"
+        }
+      }
+    },
+    {
+      "name": "Prepare Scrape Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        140,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Mode: Run Once for All Items.\n// Flattens all SERP items into a deduped similar-company list (own domains and\n// directory/social domains removed), then builds the full apify/web-scraper input\n// (single actor run for ALL companies, maxConcurrency 3).\nconst samples = $('Classify Industry').all().map(i => i.json);\nconst sampleDomains = new Set(samples.map(s => (s.domain || '').toLowerCase()).filter(Boolean));\nconst excluded = ['google.com', 'wikipedia.org', 'yelp.com', 'facebook.com', 'linkedin.com', 'instagram.com', 'youtube.com', 'twitter.com', 'x.com', 'reddit.com', 'angi.com', 'houzz.com', 'thumbtack.com', 'yellowpages.com', 'bbb.org', 'mapquest.com', 'pinterest.com', 'tiktok.com', 'homeadvisor.com', 'porch.com', 'nextdoor.com', 'amazon.com', 'indeed.com', 'glassdoor.com'];\n\nconst serps = $input.all();\nconst seen = new Set();\nconst companies = [];\n\nfor (let i = 0; i < serps.length; i++) {\n  const serp = serps[i].json || {};\n  const sample = samples[i] || samples[0] || {}; // SERP items arrive in the same order as samples\n  const results = Array.isArray(serp.organicResults) ? serp.organicResults : [];\n  for (const r of results) {\n    if (!r.url) continue;\n    let domain = '';\n    try { domain = new URL(r.url).hostname.replace(/^www\\./i, '').toLowerCase(); } catch (e) { continue; }\n    if (!domain || sampleDomains.has(domain) || seen.has(domain)) continue;\n    if (excluded.some(b => domain === b || domain.endsWith('.' + b))) continue;\n    seen.add(domain);\n    companies.push({\n      sample_competitor: sample.name || '',\n      sample_domain: sample.domain || '',\n      industry: sample.industry || 'General Services',\n      name: (r.title || domain).trim(),\n      url: 'https://' + domain + '/', // scrape the homepage, not the deep SERP link\n      source_url: r.url,\n      domain,\n      snippet: r.description || ''\n    });\n  }\n}\n\n// Cap at 12 so the run-sync web-scraper call stays inside Apify's ~300s sync window\nconst limited = companies.slice(0, 12);\n\n// pageFunction shipped to apify/web-scraper. Defined as a real function and\n// serialized with .toString() so regex backslashes survive intact.\nasync function pageFunction(context) {\n  const $ = context.jQuery;\n  const request = context.request;\n  const out = {\n    url: request.url,\n    domain: (request.userData && request.userData.domain) || '',\n    title: $('title').first().text().trim(),\n    metaDescription: $('meta[name=\"description\"]').attr('content') || $('meta[property=\"og:description\"]').attr('content') || '',\n    mainText: $('body').text().replace(/\\s+/g, ' ').trim().slice(0, 2000),\n    phones: [],\n    emails: [],\n    social: {},\n    logoUrl: '',\n    navLinks: [],\n    address: ''\n  };\n  const bodyText = $('body').text();\n  const bodyHtml = $('body').html() || '';\n  const phones = bodyText.match(/\\+?1?[\\s.(-]{0,2}\\d{3}[\\s.)-]{0,2}\\d{3}[\\s.-]?\\d{4}/g) || [];\n  out.phones = Array.from(new Set(phones.map(function (p) { return p.trim(); }))).slice(0, 3);\n  const emails = (bodyHtml.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}/g) || []).filter(function (e) { return !/\\.(png|jpe?g|gif|svg|webp|css|js)$/i.test(e); });\n  out.emails = Array.from(new Set(emails)).slice(0, 3);\n  const socialHosts = { facebook: 'facebook.com', linkedin: 'linkedin.com', twitter: 'twitter.com', x: 'x.com/', instagram: 'instagram.com', youtube: 'youtube.com' };\n  $('a[href]').each(function () {\n    const href = $(this).attr('href') || '';\n    for (const key in socialHosts) {\n      if (href.indexOf(socialHosts[key]) !== -1 && !out.social[key]) { out.social[key] = href; }\n    }\n  });\n  let logo = '';\n  $('img').each(function () {\n    if (logo) return;\n    const src = $(this).attr('src') || '';\n    const alt = $(this).attr('alt') || '';\n    if (/logo/i.test(src) || /logo/i.test(alt)) logo = src;\n  });\n  out.logoUrl = logo || $('meta[property=\"og:image\"]').attr('content') || '';\n  $('nav a, header a').slice(0, 15).each(function () {\n    const t = $(this).text().replace(/\\s+/g, ' ').trim();\n    const h = $(this).attr('href') || '';\n    if (t && h) out.navLinks.push({ text: t.slice(0, 50), href: h });\n  });\n  let address = $('address').first().text().replace(/\\s+/g, ' ').trim();\n  if (!address) {\n    const m = ($('footer').text() || bodyText).match(/\\d{1,6}\\s+[A-Za-z0-9 .'-]{3,60},?\\s+[A-Za-z .'-]{2,40},?\\s+[A-Z]{2}\\s+\\d{5}(-\\d{4})?/);\n    if (m) address = m[0].replace(/\\s+/g, ' ').trim();\n  }\n  out.address = address.slice(0, 200);\n  return out;\n}\n\nconst scraperInput = {\n  runMode: 'PRODUCTION',\n  startUrls: limited.map(c => ({ url: c.url, userData: { domain: c.domain } })),\n  linkSelector: '',\n  keepUrlFragments: false,\n  injectJQuery: true,\n  pageFunction: pageFunction.toString(),\n  proxyConfiguration: { useApifyProxy: true },\n  maxConcurrency: 3,\n  maxPagesPerCrawl: Math.max(limited.length, 1),\n  maxCrawlingDepth: 0,\n  maxRequestRetries: 1,\n  pageLoadTimeoutSecs: 30,\n  pageFunctionTimeoutSecs: 60,\n  ignoreSslErrors: true,\n  closeCookieModals: true\n};\n\nconst warnings = samples.map(s => s.industry_warning).filter(Boolean);\nconst submission = (samples[0] && samples[0].submission_data) || {};\n\nreturn [{ json: {\n  companies: limited,\n  samples: samples.map(s => ({ name: s.name, url: s.url, domain: s.domain, industry: s.industry, crawl_error: s.crawl_error })),\n  warnings,\n  submission_data: submission,\n  scraper_input: scraperInput,\n  has_companies: limited.length > 0\n} }];"
+      }
+    },
+    {
+      "name": "Apify - Scrape Similar Companies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "notes": "ONE actor run scrapes all similar companies (maxConcurrency 3, capped at 12 URLs to stay inside the ~300s run-sync window). Unreachable sites simply produce no dataset item and are marked failed downstream.",
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/apify~web-scraper/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeout",
+              "value": "280"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.scraper_input) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Apify API"
+        }
+      }
+    },
+    {
+      "name": "Compile Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Mode: Run Once for All Items.\n// Input = web-scraper dataset items (one per successfully scraped site).\n// Companies with no matching dataset item are marked failed. Builds the plain-text\n// report that the Google Docs insert-text action will write.\nconst prep = $('Prepare Scrape Batch').first().json;\nconst companies = prep.companies || [];\nconst samples = prep.samples || [];\nconst warnings = [...(prep.warnings || [])];\nconst submission = prep.submission_data || {};\n\n// Index scrape results by domain\nconst scraped = {};\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  let d = (j.domain || '').toLowerCase();\n  if (!d && j.url) { try { d = new URL(j.url).hostname.replace(/^www\\./i, '').toLowerCase(); } catch (e) {} }\n  if (d) scraped[d] = j;\n}\n\nconst enriched = companies.map(c => {\n  const s = scraped[c.domain];\n  return s ? { ...c, status: 'ok', details: s } : { ...c, status: 'failed', details: null };\n});\n\n// Group by originating sample competitor\nconst groups = samples.map(s => ({\n  sample: s,\n  companies: enriched.filter(c => c.sample_domain === s.domain)\n}));\nconst strays = enriched.filter(c => !samples.some(s => s.domain === c.sample_domain));\nif (strays.length) groups.push({ sample: { name: 'Ungrouped', domain: '', industry: strays[0].industry }, companies: strays });\n\nconst companyName = submission['Company Name Custom'] || submission['fe_company_name'] || submission['full_name'] || 'Client';\nconst today = new Date().toISOString().slice(0, 10);\n\nconst L = [];\nL.push('COMPETITOR LANDSCAPE REPORT');\nL.push('Prepared for: ' + companyName);\nL.push('Date: ' + today);\nL.push('Sample competitors analyzed: ' + samples.length);\nL.push('Similar companies found: ' + enriched.length);\nL.push('');\nif (warnings.length) {\n  L.push('WARNINGS');\n  warnings.forEach(w => L.push('  - ' + w));\n  L.push('');\n}\n\nfor (const g of groups) {\n  L.push('====================================================');\n  L.push('SAMPLE COMPETITOR: ' + (g.sample.name || 'Unknown') + (g.sample.domain ? ' (' + g.sample.domain + ')' : ''));\n  L.push('Industry: ' + (g.sample.industry || 'Unknown'));\n  L.push('Similar companies: ' + g.companies.length);\n  L.push('');\n  for (const c of g.companies) {\n    L.push('----------------------------------------------------');\n    L.push(c.name);\n    L.push('Website: ' + c.url);\n    L.push('Industry: ' + (c.industry || ''));\n    if (c.status === 'failed') {\n      L.push('Status: FAILED TO SCRAPE (unreachable or blocked)');\n      if (c.snippet) L.push('Description (from search): ' + c.snippet);\n      L.push('');\n      continue;\n    }\n    const d = c.details;\n    if (d.title) L.push('Page title: ' + d.title);\n    if (d.metaDescription) L.push('Description: ' + d.metaDescription);\n    else if (c.snippet) L.push('Description (from search): ' + c.snippet);\n    if (d.phones && d.phones.length) L.push('Phone: ' + d.phones.join(', '));\n    if (d.emails && d.emails.length) L.push('Email: ' + d.emails.join(', '));\n    if (d.address) L.push('Address: ' + d.address);\n    const socials = Object.keys(d.social || {}).map(k => k + ': ' + d.social[k]);\n    if (socials.length) L.push('Social: ' + socials.join(' | '));\n    if (d.logoUrl) L.push('Logo: ' + d.logoUrl);\n    if (d.navLinks && d.navLinks.length) L.push('Key pages: ' + d.navLinks.map(n => n.text).join(', '));\n    if (d.mainText) L.push('About (excerpt): ' + d.mainText.slice(0, 600));\n    L.push('');\n  }\n  L.push('');\n}\n\nreturn [{ json: {\n  report_text: L.join('\\n'),\n  doc_title: 'Competitor Landscape - ' + companyName + ' - ' + today,\n  warnings,\n  stats: {\n    sample_competitors_processed: samples.length,\n    similar_companies_found: enriched.length,\n    scraped_ok: enriched.filter(c => c.status === 'ok').length,\n    scrape_failed: enriched.filter(c => c.status === 'failed').length\n  },\n  submission_data: submission\n} }];"
+      }
+    },
+    {
+      "name": "Create Google Doc",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        800,
+        200
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "create",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "myDrive",
+          "cachedResultName": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "default",
+          "cachedResultName": "/ (Root folder)"
+        },
+        "title": "={{ $json.doc_title }}"
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "name": "Insert Report Content",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        200
+      ],
+      "parameters": {
+        "resource": "document",
+        "operation": "update",
+        "documentURL": "={{ $json.documentId || $json.id }}",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "insert",
+              "object": "text",
+              "locationChoice": "endOfSegmentLocation",
+              "text": "={{ $('Compile Report').first().json.report_text }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "name": "Respond - Completed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'completed', sample_competitors_processed: $('Compile Report').first().json.stats.sample_competitors_processed, similar_companies_found: $('Compile Report').first().json.stats.similar_companies_found, scraped_ok: $('Compile Report').first().json.stats.scraped_ok, scrape_failed: $('Compile Report').first().json.stats.scrape_failed, warnings: $('Compile Report').first().json.warnings, google_doc_url: 'https://docs.google.com/document/d/' + ($('Create Google Doc').first().json.documentId || $('Create Google Doc').first().json.id) + '/edit', submission_data: $('Compile Report').first().json.submission_data }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "name": "Sticky Note - Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1200,
+        -140
+      ],
+      "parameters": {
+        "width": 620,
+        "height": 380,
+        "content": "## Competitor Landscape Discovery\n\n**Credentials required**\n1. `Apify API` (Header Auth): Name = `Authorization`, Value = `Bearer <APIFY_API_TOKEN>`\n2. `Google Docs account` (OAuth2): connected Google account with Drive write access. Doc is created in My Drive root - change folderId on *Create Google Doc* to target a folder.\n\n**Before go-live**\n- Activate the workflow and point the GHL webhook action at the PRODUCTION URL (`/webhook/competitor-landscape`), not the test URL.\n- End-to-end runtime is 2-4 min. GHL's outbound webhook will time out waiting for the response; the workflow still completes and the doc is created. If GHL must receive the summary, switch the Webhook node to 'Respond Immediately' and push results back via the GHL API instead.\n\n**Failure behavior**: every Apify call is onError=continue + alwaysOutputData, so partial failures degrade (industry defaults, failed sites flagged in the doc) instead of killing the run."
+      }
+    },
+    {
+      "name": "Sticky Note - Pipeline",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -540,
+        -140
+      ],
+      "parameters": {
+        "width": 620,
+        "height": 380,
+        "content": "## Pipeline\n\n1. **Parse Competitors**: `body.Competitors` -> one item per `{name, url, domain}`; whole body preserved as `submission_data`. Invalid/empty -> skipped response.\n2. **Crawl Sample Homepage** (`apify/website-content-crawler`, cheerio, 1 page) -> **Classify Industry** (keyword scoring Code node, default 'General Services' + warning).\n3. **Google Search** (`apify/google-search-scraper`): `top {industry} companies similar to {name}`, or `best {industry} companies near {City, ST}` when the form has an address. Top 20 organic results.\n4. **Prepare Scrape Batch**: dedupe by domain, drop sample domains + directories/socials, cap 12, build ONE `apify/web-scraper` input (pageFunction extracts title, meta, text, phones, emails, socials, logo, nav, address; maxConcurrency 3).\n5. **Compile Report** -> **Create Google Doc** -> **Insert Report Content** (plain-text insert) -> **Respond - Completed** with summary JSON + doc URL + original submission_data."
+      }
+    }
+  ],
+  "connections": {
+    "Webhook - GHL Form": {
+      "main": [
+        [
+          {
+            "node": "Parse Competitors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Competitors": {
+      "main": [
+        [
+          {
+            "node": "Has Competitors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Competitors?": {
+      "main": [
+        [
+          {
+            "node": "Apify - Crawl Sample Homepage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond - Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify - Crawl Sample Homepage": {
+      "main": [
+        [
+          {
+            "node": "Classify Industry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Industry": {
+      "main": [
+        [
+          {
+            "node": "Apify - Google Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify - Google Search": {
+      "main": [
+        [
+          {
+            "node": "Prepare Scrape Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Scrape Batch": {
+      "main": [
+        [
+          {
+            "node": "Apify - Scrape Similar Companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify - Scrape Similar Companies": {
+      "main": [
+        [
+          {
+            "node": "Compile Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compile Report": {
+      "main": [
+        [
+          {
+            "node": "Create Google Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Google Doc": {
+      "main": [
+        [
+          {
+            "node": "Insert Report Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Report Content": {
+      "main": [
+        [
+          {
+            "node": "Respond - Completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

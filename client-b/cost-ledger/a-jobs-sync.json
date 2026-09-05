@@ -1,0 +1,83 @@
+{
+  "name": "Cost Ledger — A — Jobs Sync (GHL to Sheets)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-jobs-sync",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1a1e001-0001-4001-8001-000000000001",
+      "name": "Webhook: GHL Opportunity",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ghl-jobs-sync"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst p = item.body ?? item;\nconst c = p.customData || {};\n\nconst jobId = (c.job_id || p.job_id || p['Job ID'] || p.id || '').toString().trim();\nif (!jobId) throw new Error('No job_id found. Body keys: ' + JSON.stringify(Object.keys(p)));\n\nconst locId = ((p.location && p.location.id) || c.location_id || 'BupxiqeEua6M2rlO7grX').toString().trim();\nconst client  = (c.client_name  || p.client_name  || p.full_name || '').toString().trim();\nconst project = (c.project_name || p.project_name || p.opportunity_name || '').toString().trim();\nconst status  = (c.status || p.status || '').toString();\nconst label = '[' + jobId + '] ' + client + ' - ' + project;\nconst jobLink = 'https://app.gohighlevel.com/v2/location/' + locId + '/opportunities/' + jobId;\n\nreturn [{ json: {\n  'Job ID': jobId,\n  'Client Name': client,\n  'Project Name': project,\n  'Job Label': label,\n  'Status': status,\n  'Agreement Ref / Link': jobLink\n}}];"
+      },
+      "id": "a1a1e001-0001-4001-8001-000000000002",
+      "name": "Map to Jobs row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1qdYbBqxOBHxa2JKWTqK8cwgaz4-BuxxKZjPSrwF3Nxc",
+          "cachedResultName": "Ledget - Tyler"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Jobs",
+          "cachedResultName": "Jobs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": ["Job ID"],
+          "value": {
+            "Job ID": "={{ $json['Job ID'] }}",
+            "Client Name": "={{ $json['Client Name'] }}",
+            "Project Name": "={{ $json['Project Name'] }}",
+            "Job Label": "={{ $json['Job Label'] }}",
+            "Status": "={{ $json['Status'] }}",
+            "Agreement Ref / Link": "={{ $json['Agreement Ref / Link'] }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "a1a1e001-0001-4001-8001-000000000003",
+      "name": "Sheets: Upsert Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 0],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "uaedUPeiisDtu6ep",
+          "name": "Google Sheets - Rence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Webhook: GHL Opportunity": {
+      "main": [[{ "node": "Map to Jobs row", "type": "main", "index": 0 }]]
+    },
+    "Map to Jobs row": {
+      "main": [[{ "node": "Sheets: Upsert Jobs", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

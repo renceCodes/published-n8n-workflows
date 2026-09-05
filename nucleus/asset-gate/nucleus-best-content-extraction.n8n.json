@@ -1,0 +1,1674 @@
+{
+  "name": "Nucleus — Best Content Extraction (step 7)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "best-contents",
+        "responseMode": "responseNode",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "webhook---best-contents",
+      "name": "Webhook — Best Contents",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1140,
+        320
+      ],
+      "webhookId": "nucleus-best-contents",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_WEBHOOK_SECRET_CREDENTIAL_ID",
+          "name": "Nucleus Content Webhook Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 202,
+        "responseBody": "={{ JSON.stringify({ status: \"accepted\", event: $('Webhook — Best Contents').first().json.body.event }) }}",
+        "options": {}
+      },
+      "id": "respond-202-accepted",
+      "name": "Respond 202 Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -900,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---------------------------------------------------------------------------\n// Step 7 — \"your best existing content\".\n//\n// The client pastes links. They may paste three or three hundred, from seven\n// different platforms, and the competitor rows carry no platform label at all.\n// This turns that into one fully-specified extraction job per link.\n//\n// The URL is ground truth for routing, never the client's dropdown: an actor\n// that expects a TikTok post URL cannot be handed a YouTube link because\n// somebody picked the wrong option. Where the two disagree we route on the URL\n// and record the disagreement as a warning.\n//\n// Actor IDs and input keys below were read from each actor's published input\n// schema (api.apify.com/v2/acts/<id>/builds/default), not from console labels.\n// ---------------------------------------------------------------------------\nconst root = $input.first().json;\nconst body = root.body || root;\nconst data = body.data || body.payload || {};\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\nconst arr = (v) => (Array.isArray(v) ? v : []);\n\n// Bound the fan-out. The client is invited to paste as many as they like, so\n// this is a runaway guard, not a product limit — and anything dropped is\n// reported loudly rather than silently truncated.\nconst MAX_JOBS = 250;\n\nconst ACTORS = {\n  youtube:   'streamers~youtube-scraper',\n  tiktok:    'clockworks~tiktok-scraper',\n  instagram: 'apify~instagram-scraper',\n  facebook:  'apify~facebook-posts-scraper',\n  linkedin:  'apimaestro~linkedin-post-detail',\n  twitter:   'apidojo~tweet-scraper',\n};\n\n// -------------------------------------------------------------- url parse --\n// Hand-rolled on purpose. `URL` is a WHATWG global, not an ECMAScript one, and\n// it is NOT present in the n8n Code node sandbox — `new URL(...)` throws\n// ReferenceError there. Wrapped in a try/catch that was meant for malformed\n// input, that failure looked exactly like \"the client pasted a bad link\", and\n// every single URL was silently dropped as unparseable.\n//\n// Nothing below uses anything outside plain ECMAScript.\nfunction parseUrl(raw) {\n  const cleaned = str(raw).replace(/^[<(\"'\\s]+|[>)\"',.\\s]+$/g, '');\n  if (!cleaned) return null;\n  const withProto = /^https?:\\/\\//i.test(cleaned) ? cleaned : 'https://' + cleaned;\n\n  //            1=scheme      2=host        3=path      4=query     5=hash\n  const m = withProto.match(/^(https?):\\/\\/([^/?#\\s]+)([^?#\\s]*)(?:\\?([^#\\s]*))?(?:#(\\S*))?$/i);\n  if (!m) return null;\n\n  const host = m[2].toLowerCase().replace(/:\\d+$/, '').replace(/^\\.+|\\.+$/g, '');\n  // A hostname needs at least one dot and a plausible TLD. Without this,\n  // \"not a url\" style input parses far enough to look like a real host.\n  if (!/^[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}$/.test(host)) return null;\n\n  const query = {};\n  if (m[4]) {\n    for (const pair of m[4].split('&')) {\n      if (!pair) continue;\n      const eq = pair.indexOf('=');\n      const rawK = eq < 0 ? pair : pair.slice(0, eq);\n      const rawV = eq < 0 ? '' : pair.slice(eq + 1);\n      let k = rawK, v = rawV;\n      try { k = decodeURIComponent(rawK.replace(/\\+/g, ' ')); } catch (e) { /* keep raw */ }\n      try { v = decodeURIComponent(rawV.replace(/\\+/g, ' ')); } catch (e) { /* keep raw */ }\n      if (k && !(k in query)) query[k] = v;\n    }\n  }\n\n  return { href: withProto, host, path: (m[3] || '').replace(/\\/+$/, ''), query };\n}\n\n// ---------------------------------------------------------------- platform --\n// Returns { platform, native_id, canonical_url, kind }.\n// kind: 'video' | 'post' — decides whether a missing transcript is a problem.\nfunction identify(rawUrl) {\n  const u = parseUrl(rawUrl);\n  if (!u) {\n    return { platform: 'invalid', native_id: '',\n             canonical_url: str(rawUrl), kind: 'post' };\n  }\n\n  const host = u.host.replace(/^(www|m|mobile|web)\\./, '');\n  const path = u.path;\n  const seg = path.split('/').filter(Boolean);\n  // Route keywords are matched case-insensitively (people paste links out of\n  // emails and documents, which helpfully capitalise them), but IDs are taken\n  // from `seg` untouched — a YouTube id like d2XMGwYPgl0 IS case-sensitive and\n  // lowercasing it produces a 404.\n  const segL = seg.map((x) => x.toLowerCase());\n\n  // ---- YouTube ----\n  if (/(^|\\.)youtube\\.com$/.test(host) || host === 'youtu.be' || host === 'youtube-nocookie.com') {\n    let id = '';\n    if (host === 'youtu.be') id = seg[0] || '';\n    else if (['shorts', 'live', 'embed', 'v'].includes(segL[0])) id = seg[1] || '';\n    else id = u.query.v || '';\n    // A channel/playlist link is not a piece of content; treat it as unusable\n    // rather than quietly scraping an entire channel on the client's bill.\n    if (!id) {\n      return { platform: 'youtube', native_id: '', canonical_url: u.href, kind: 'video',\n               reject: 'YouTube link points at a channel, playlist or search, not a single video.' };\n    }\n    const short = segL[0] === 'shorts';\n    return { platform: 'youtube', native_id: id, kind: 'video',\n             canonical_url: short ? 'https://www.youtube.com/shorts/' + id\n                                  : 'https://www.youtube.com/watch?v=' + id,\n             is_short: short };\n  }\n\n  // ---- TikTok ----\n  if (/(^|\\.)tiktok\\.com$/.test(host)) {\n    const vi = segL.indexOf('video');\n    if (vi >= 0 && seg[vi + 1]) {\n      return { platform: 'tiktok', native_id: seg[vi + 1], kind: 'video',\n               canonical_url: 'https://www.tiktok.com/' + seg.slice(0, vi + 2).join('/') };\n    }\n    // vm.tiktok.com/XXXX and /t/XXXX are share redirects. The actor resolves\n    // them itself, so pass them through rather than guessing the real id.\n    if (seg.length && (host.startsWith('vm.') || host.startsWith('vt.') || segL[0] === 't')) {\n      return { platform: 'tiktok', native_id: seg[seg.length - 1], canonical_url: u.href, kind: 'video' };\n    }\n    return { platform: 'tiktok', native_id: '', canonical_url: u.href, kind: 'video',\n             reject: 'TikTok link points at a profile or hashtag, not a single video.' };\n  }\n\n  // ---- Instagram ----\n  if (/(^|\\.)instagram\\.com$/.test(host)) {\n    const t = segL[0];\n    if (['p', 'reel', 'reels', 'tv'].includes(t) && seg[1]) {\n      const kind = t === 'p' ? 'post' : 'video';\n      return { platform: 'instagram', native_id: seg[1], kind,\n               canonical_url: 'https://www.instagram.com/' + (t === 'reels' ? 'reel' : t) + '/' + seg[1] + '/' };\n    }\n    return { platform: 'instagram', native_id: '', canonical_url: u.href, kind: 'post',\n             reject: 'Instagram link points at a profile or story, not a single post or reel.' };\n  }\n\n  // ---- LinkedIn ----\n  if (/(^|\\.)linkedin\\.com$/.test(host)) {\n    const act = u.href.match(/urn:li:(?:activity|share|ugcPost):(\\d+)/i);\n    if (act) {\n      return { platform: 'linkedin', native_id: act[1], kind: 'post',\n               canonical_url: 'https://www.linkedin.com/feed/update/urn:li:activity:' + act[1] + '/' };\n    }\n    if (segL[0] === 'posts' && seg[1]) {\n      return { platform: 'linkedin', native_id: seg[1], kind: 'post',\n               canonical_url: 'https://www.linkedin.com/posts/' + seg[1] };\n    }\n    if (segL[0] === 'pulse' && seg[1]) {\n      // Articles are readable as plain web pages; the post actor cannot take them.\n      return { platform: 'other', native_id: seg[1], kind: 'post', canonical_url: u.href,\n               note: 'LinkedIn article — read as a web page, not via the post actor.' };\n    }\n    return { platform: 'linkedin', native_id: '', canonical_url: u.href, kind: 'post',\n             reject: 'LinkedIn link points at a profile or company page, not a single post.' };\n  }\n\n  // ---- X / Twitter ----\n  if (/(^|\\.)(twitter|x)\\.com$/.test(host)) {\n    const si = segL.indexOf('status');\n    if (si >= 0 && seg[si + 1]) {\n      const id = seg[si + 1].split('?')[0];\n      return { platform: 'twitter', native_id: id, kind: 'post',\n               canonical_url: 'https://x.com/' + (seg[0] || 'i') + '/status/' + id };\n    }\n    return { platform: 'twitter', native_id: '', canonical_url: u.href, kind: 'post',\n             reject: 'X/Twitter link points at a profile or search, not a single tweet.' };\n  }\n\n  // ---- Facebook ----\n  if (/(^|\\.)(facebook|fb)\\.com$/.test(host) || host === 'fb.watch') {\n    const story = u.query.story_fbid || u.query.fbid || u.query.v || '';\n    const known = ['posts', 'videos', 'reel', 'watch', 'photo', 'permalink.php', 'story.php'];\n    const hitAt = segL.findIndex((x) => known.includes(x));\n    const hit = hitAt >= 0 ? segL[hitAt] : '';\n    const id = story || (hitAt >= 0 ? seg[hitAt + 1] : '') || (host === 'fb.watch' ? seg[0] : '');\n    if (id || hit || host === 'fb.watch') {\n      const kind = /video|reel|watch/.test(hit) || host === 'fb.watch' ? 'video' : 'post';\n      return { platform: 'facebook', native_id: str(id), canonical_url: u.href, kind };\n    }\n    return { platform: 'facebook', native_id: '', canonical_url: u.href, kind: 'post',\n             reject: 'Facebook link points at a page or profile, not a single post.' };\n  }\n\n  // ---- anything else: a blog, a newsletter, a podcast page ----\n  return { platform: 'other', native_id: '', canonical_url: u.href, kind: 'post' };\n}\n\n// ------------------------------------------------------------ actor inputs --\n// One job per link. Every actor is asked for exactly the one item requested —\n// these are billed per result, and a stray profile-wide scrape is expensive.\nfunction actorInput(p) {\n  switch (p.platform) {\n    case 'youtube':\n      return { actor_id: ACTORS.youtube, actor_input: {\n        startUrls: [{ url: p.canonical_url }],\n        maxResults: 1,\n        maxResultsShorts: p.is_short ? 1 : 0,\n        maxResultStreams: 0,\n        downloadSubtitles: true,\n        subtitlesLanguage: 'any',\n        subtitlesFormat: 'plaintext',\n        preferAutoGeneratedSubtitles: true,\n        saveSubsToKVS: false,\n      }};\n\n    case 'tiktok':\n      return { actor_id: ACTORS.tiktok, actor_input: {\n        postURLs: [p.canonical_url],\n        resultsPerPage: 1,\n        shouldDownloadVideos: false,\n        shouldDownloadCovers: false,\n        shouldDownloadSlideshowImages: false,\n        shouldDownloadAvatars: false,\n        // Subtitles when the creator burned them in, speech-to-text when not.\n        // This is the cheap path; anything still missing falls to AssemblyAI.\n        downloadSubtitlesOptions: 'DOWNLOAD_AND_TRANSCRIBE_VIDEOS_WITHOUT_SUBTITLES',\n        commentsPerPost: 0,\n        scrapeRelatedVideos: false,\n      }};\n\n    case 'instagram':\n      return { actor_id: ACTORS.instagram, actor_input: {\n        directUrls: [p.canonical_url],\n        resultsType: 'posts',\n        resultsLimit: 1,\n        addParentData: false,\n      }};\n\n    case 'facebook':\n      return { actor_id: ACTORS.facebook, actor_input: {\n        startUrls: [{ url: p.canonical_url }],\n        resultsLimit: 1,\n        captionText: true,\n      }};\n\n    case 'linkedin':\n      return { actor_id: ACTORS.linkedin, actor_input: { post_urls: [p.canonical_url] } };\n\n    case 'twitter':\n      return { actor_id: ACTORS.twitter, actor_input: {\n        startUrls: [p.canonical_url],\n        maxItems: 1,\n        sort: 'Latest',\n      }};\n\n    default:\n      return { actor_id: '', actor_input: null };\n  }\n}\n\n// --------------------------------------------------------------- assemble ---\nconst client = body.client || {};\nconst clientSlug = str(client.client_slug) || str(body.client_slug);\nif (!clientSlug) {\n  throw new Error('No client.client_slug on the step 7 payload. keys=' + Object.keys(body).join(','));\n}\n\nconst buckets = [\n  { bucket: 'organic',    rows: arr(data.organic_content) },\n  { bucket: 'competitor', rows: arr(data.competitor_content) },\n];\n\nconst jobs = [];\nconst dropped = [];\nconst seen = new Map();\n\nfor (const b of buckets) {\n  for (const row of b.rows) {\n    if (!row) continue;\n    const url = str(row.url) || str(row.link);\n    const why = str(row.why) || str(row.reason) || str(row.notes);\n    const declared = str(row.platform);\n\n    if (!url) {\n      dropped.push({ bucket: b.bucket, url: '', reason: 'row had no URL', why });\n      continue;\n    }\n\n    const p = identify(url);\n\n    if (p.platform === 'invalid') {\n      dropped.push({ bucket: b.bucket, url, reason: 'not a parseable URL', why });\n      continue;\n    }\n    if (p.reject) {\n      dropped.push({ bucket: b.bucket, url, reason: p.reject, why });\n      continue;\n    }\n\n    // Organic wins a tie: if the client listed the same link as both their own\n    // and a competitor's, it is theirs.\n    const key = p.platform + ':' + (p.native_id || p.canonical_url.toLowerCase());\n    if (seen.has(key)) {\n      const first = seen.get(key);\n      const w = first.bucket !== b.bucket\n        ? 'also submitted under ' + b.bucket + ' — kept once, as ' + first.bucket\n        : 'submitted more than once — kept once';\n      if (!first.warnings.includes(w)) first.warnings.push(w);\n      if (why && !first.client_why.includes(why)) first.client_why += ' | ' + why;\n      continue;\n    }\n\n    const ALIASES = {\n      youtube: 'youtube', yt: 'youtube', youtubeshorts: 'youtube',\n      tiktok: 'tiktok', instagram: 'instagram', ig: 'instagram',\n      linkedin: 'linkedin', twitter: 'twitter', x: 'twitter', xtwitter: 'twitter',\n      facebook: 'facebook', fb: 'facebook', meta: 'facebook',\n    };\n    const warnings = [];\n    const declaredNorm = ALIASES[declared.toLowerCase().replace(/[^a-z]/g, '')];\n    if (declaredNorm && declaredNorm !== p.platform) {\n      warnings.push('client labelled this \"' + declared + '\"; the URL is ' + p.platform +\n                    ' — routed on the URL');\n    }\n    if (p.note) warnings.push(p.note);\n\n    const job = {\n      record_id: b.bucket + ':' + key,\n      bucket: b.bucket,\n      platform: p.platform,\n      kind: p.kind,\n      native_id: p.native_id,\n      submitted_url: url,\n      canonical_url: p.canonical_url,\n      client_declared_platform: declared,\n      client_why: why,\n      warnings,\n      route: p.platform === 'other' ? 'web' : 'apify',\n      ...actorInput(p),\n    };\n    seen.set(key, job);\n    jobs.push(job);\n  }\n}\n\nif (jobs.length > MAX_JOBS) {\n  for (const j of jobs.slice(MAX_JOBS)) {\n    dropped.push({ bucket: j.bucket, url: j.submitted_url,\n                   reason: 'over the ' + MAX_JOBS + '-link safety cap for one run', why: j.client_why });\n  }\n  jobs.length = MAX_JOBS;\n}\n\nconst counts = body.counts || {};\nconst meta = {\n  client_slug: clientSlug,\n  company_name: str(client.company_name),\n  client_email: str(client.email),\n  engines_active: arr(body.engines_active).map(str).filter(Boolean),\n  event: str(body.event),\n  submitted_at: str(body.submitted_at),\n  is_resubmission: body.is_resubmission === true,\n  fire_count: Number(body.fire_count || 1),\n  idempotency_key: str(body.idempotency_key),\n  execution_id: $execution.id,\n  job_count: jobs.length,\n  organic_jobs: jobs.filter((j) => j.bucket === 'organic').length,\n  competitor_jobs: jobs.filter((j) => j.bucket === 'competitor').length,\n  dropped,\n  submitted_counts: {\n    organic: Number(counts.organic_total ?? arr(data.organic_content).length),\n    competitor: Number(counts.competitor_content_total ?? arr(data.competitor_content).length),\n  },\n};\n\n// No jobs at all still has to leave here as one item, so the gate hears that\n// this category settled as \"skipped\" instead of the batch collecting forever.\nif (!jobs.length) return [{ json: { _meta: meta, _empty: true } }];\n\nreturn jobs.map((j, i) => ({ json: { ...j, job_index: i + 1, _meta: meta } }));"
+      },
+      "id": "build-extraction-jobs",
+      "name": "Build Extraction Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "haswork",
+              "leftValue": "={{ $json._meta.job_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "any-content-submitted?",
+      "name": "Any Content Submitted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resolve the client's folder, once per run.\n//\n// Structure in Drive:\n//   <shared drive>/\n//     Anthropic/            <- named EXACTLY the company name, nothing appended\n//       Organic - Youtube - ...\n//       Competitor - Tiktok - ...\n//\n// This node emits ONE item on purpose. The HTTP nodes after it run once per\n// input item, so letting all 40 jobs through would fire 40 folder searches and,\n// worse, 40 concurrent \"create folder\" calls that each miss the others — you\n// would end up with a pile of identically-named folders.\n\n// ── SET THIS ────────────────────────────────────────────────────────────────\n// The PARENT the per-company folders are created inside. This is the shared\n// drive id (its `0A` prefix marks it as a drive rather than a folder).\nconst DRIVE_PARENT_ID = '0AAgWjTDabeyqUk9PVA';\n// ────────────────────────────────────────────────────────────────────────────\n\nconst meta = $input.first().json._meta;\n\n// Exactly the company name. Only characters Drive genuinely dislikes are\n// stripped — no slug, no date, no suffix. Falls back to the slug only when the\n// intake sent no company name at all.\nconst raw = String(meta.company_name || '').trim();\nconst folderName = (raw || String(meta.client_slug || '').trim() || 'Unknown client')\n  .replace(/[\\\\/]/g, '-')      // a slash would read as a path segment\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nif (!DRIVE_PARENT_ID || /^REPLACE_WITH/.test(DRIVE_PARENT_ID)) {\n  throw new Error('DRIVE_PARENT_ID is still the placeholder in \"Client Folder Query\".');\n}\n\n// Drive's query language delimits strings with single quotes, so a company like\n// \"Bob's Burgers\" breaks the query unless the apostrophe is escaped.\nconst esc = (s) => s.replace(/\\\\/g, '\\\\\\\\').replace(/'/g, \"\\\\'\");\n\nreturn [{ json: {\n  folder_name: folderName,\n  parent_id: DRIVE_PARENT_ID,\n  q: \"name = '\" + esc(folderName) + \"'\"\n     + \" and mimeType = 'application/vnd.google-apps.folder'\"\n     + \" and '\" + esc(DRIVE_PARENT_ID) + \"' in parents\"\n     + \" and trashed = false\",\n} }];"
+      },
+      "id": "client-folder-query",
+      "name": "Client Folder Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.q }}"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "includeItemsFromAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "corpora",
+              "value": "allDrives"
+            },
+            {
+              "name": "fields",
+              "value": "files(id,name)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "find-client-folder",
+      "name": "Find Client Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -40,
+        320
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "LwNfT1TnChJWfElt",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "exists",
+              "leftValue": "={{ $json.files ? $json.files.length : 0 }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "folder-exists?",
+      "name": "Folder Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "fields",
+              "value": "id,name,webViewLink"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Client Folder Query').first().json.folder_name, mimeType: 'application/vnd.google-apps.folder', parents: [ $('Client Folder Query').first().json.parent_id ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "create-client-folder",
+      "name": "Create Client Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        360,
+        440
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "LwNfT1TnChJWfElt",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fold the resolved folder id back onto every job and hand the whole list to\n// the loop.\n//\n// Two branches reach this node — the folder already existed, or we just created\n// it — so the id is read from whichever shape arrived rather than by looking\n// into a branch that may not have run. A sideways lookup into the skipped\n// branch would return stale data from a previous execution, silently writing\n// this client's docs into the last client's folder.\nconst inbound = $input.first().json;\n\nconst folderId = (inbound.files && inbound.files[0] && inbound.files[0].id) || inbound.id || '';\nconst query = $('Client Folder Query').first().json;\n\nif (!folderId) {\n  throw new Error('Could not find or create the Drive folder \"' + query.folder_name +\n    '\". Check the Google Drive credential is a member of the shared drive with ' +\n    'Content manager access.');\n}\n\n// The planner emitted every job at once; re-read them here rather than trying\n// to carry them through the HTTP nodes, which replaced $json with API responses.\nreturn $('Build Extraction Jobs').all().map((item) => ({\n  json: { ...item.json, docs_folder_id: folderId, docs_folder_name: query.folder_name },\n}));"
+      },
+      "id": "attach-folder-to-jobs",
+      "name": "Attach Folder to Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "loop-over-content",
+      "name": "Loop Over Content",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        780,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The one link this pass of the loop is working on.\n//\n// Everything downstream reads job context from THIS node rather than from the\n// planner, because the planner emitted every job at once and `.first()` on it\n// would hand every iteration the same first link.\n//\n// docs_folder_id was resolved once, before the loop, by Client Folder Query ->\n// Find/Create Client Folder -> Attach Folder to Jobs. It is the folder named\n// after the client's company.\nconst j = $input.first().json;\n\nif (!j.docs_folder_id) {\n  throw new Error('No docs_folder_id on this job — the client folder was not resolved ' +\n    'before the loop. Check Attach Folder to Jobs ran.');\n}\n\nreturn [{ json: j }];"
+      },
+      "id": "current-content-item",
+      "name": "Current Content Item",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "apify",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "apify"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "rightValue": "web",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "web"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "route-extraction",
+      "name": "Route Extraction",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.apify.com/v2/acts/{{ $json.actor_id }}/run-sync-get-dataset-items",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.actor_input) }}",
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "apify---run-actor",
+      "name": "Apify — Run Actor",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_APIFY_HEADER_CREDENTIAL_ID",
+          "name": "Apify Bearer Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.canonical_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "user-agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            },
+            {
+              "name": "accept",
+              "value": "text/html,application/xhtml+xml"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-web-page",
+      "name": "Fetch Web Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---------------------------------------------------------------------------\n// Six actors, six output shapes, one cleaned record.\n//\n// Field names below were read from each actor's published README output example,\n// not guessed. Where an actor reports the same idea under more than one name\n// across versions (likes vs diggCount vs likesCount) every known spelling is\n// tried, because a silent zero here reads downstream as \"this post flopped\".\n//\n// This node NEVER rewrites the client's words. Captions, post text and\n// transcripts are copied verbatim — the whole point of the pipeline is the\n// exact language that worked. The only text that is altered is subtitle\n// plumbing: timestamps stripped, and YouTube's rolling-window duplicate lines\n// collapsed (its auto-captions repeat every line 2-3x, which would otherwise\n// treble the token bill and make the model think the speaker stutters).\n// ---------------------------------------------------------------------------\nconst job = $('Current Content Item').first().json;\nconst res = $input.first().json;\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\nconst arr = (v) => (Array.isArray(v) ? v : []);\nconst num = (...vals) => {\n  for (const v of vals) {\n    if (v === null || v === undefined || v === '') continue;\n    const n = Number(String(v).replace(/[, ]/g, ''));\n    if (Number.isFinite(n)) return n;\n  }\n  return null;\n};\n// First non-empty string among candidates.\nconst pick = (...vals) => {\n  for (const v of vals) { const s = str(v); if (s) return s; }\n  return '';\n};\n// Reads both nested ({videoMeta:{duration}}) and the dot-flattened shape some\n// actors emit for table exports ({'videoMeta.duration': ...}).\nconst dot = (obj, path) => {\n  if (!obj) return undefined;\n  if (obj[path] !== undefined) return obj[path];\n  return path.split('.').reduce((a, k) => (a == null ? undefined : a[k]), obj);\n};\n\nconst warnings = arr(job.warnings).slice();\nconst status = Number(res.statusCode ?? res.status ?? 200);\nconst bodyRaw = res.body !== undefined ? res.body : res;\n\n// --------------------------------------------------------- subtitle text ----\n// SRT / WEBVTT / plain. Returns clean prose, one line per distinct caption.\nfunction subtitlesToText(raw) {\n  const s = str(raw);\n  if (!s) return '';\n  const lines = s.split(/\\r?\\n/);\n  const out = [];\n  for (let line of lines) {\n    line = line.trim();\n    if (!line) continue;\n    if (/^WEBVTT/i.test(line)) continue;\n    if (/^(NOTE|STYLE|REGION)\\b/.test(line)) continue;      // webvtt blocks\n    if (/^\\d+$/.test(line)) continue;                       // srt sequence number\n    // Any cue-timing line, whatever the dialect. YouTube writes single-digit\n    // seconds (\"00:00:0,320\"), which a strict \\d{2} pattern walks straight past\n    // and leaves timestamps sitting in the transcript.\n    if (line.includes('-->')) continue;\n    line = line.replace(/<[^>]+>/g, '').trim();             // karaoke <c> tags\n    if (!line) continue;\n    // YouTube's rolling window repeats each line as it scrolls. Drop a line that\n    // repeats the previous one, or that the previous one already ends with.\n    const prev = out[out.length - 1];\n    if (prev === line) continue;\n    if (prev && prev.endsWith(line)) continue;\n    if (prev && line.startsWith(prev)) { out[out.length - 1] = line; continue; }\n    out.push(line);\n  }\n  // Re-flow into sentences: captions break mid-sentence, which reads badly.\n  return out.join(' ').replace(/\\s+/g, ' ').trim();\n}\n\n// \"00:03:17\" / \"3:17\" / 197 -> seconds\nfunction toSeconds(v) {\n  if (v == null || v === '') return null;\n  if (typeof v === 'number') return Math.round(v > 100000 ? v / 1000 : v);\n  const s = String(v).trim();\n  if (/^\\d+$/.test(s)) return Number(s);\n  const p = s.split(':').map(Number);\n  if (p.some((n) => !Number.isFinite(n))) return null;\n  return p.reduce((acc, n) => acc * 60 + n, 0);\n}\n\nconst tags = (text) => [...new Set(str(text).match(/#[\\p{L}\\p{N}_]+/gu) || [])];\n\n// -------------------------------------------------------------- web page ----\n// The 'other' bucket: a blog post, a newsletter issue, a podcast show-notes\n// page. No actor, just the HTML we fetched.\nfunction fromHtml(html) {\n  const h = str(html);\n  const meta = (re) => { const m = h.match(re); return m ? m[1] : ''; };\n  const title = pick(\n    meta(/<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)/i),\n    meta(/<title[^>]*>([\\s\\S]*?)<\\/title>/i));\n  const desc = pick(\n    meta(/<meta[^>]+property=[\"']og:description[\"'][^>]+content=[\"']([^\"']+)/i),\n    meta(/<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']+)/i));\n  const author = pick(\n    meta(/<meta[^>]+name=[\"']author[\"'][^>]+content=[\"']([^\"']+)/i),\n    meta(/<meta[^>]+property=[\"']article:author[\"'][^>]+content=[\"']([^\"']+)/i));\n  const published = pick(\n    meta(/<meta[^>]+property=[\"']article:published_time[\"'][^>]+content=[\"']([^\"']+)/i),\n    meta(/<time[^>]+datetime=[\"']([^\"']+)/i));\n\n  // Prefer <article>/<main>; fall back to <body>. Strip the furniture first —\n  // nav and footer text otherwise dominates a short post.\n  let body = h;\n  const scoped = h.match(/<article[\\s\\S]*?<\\/article>/i) || h.match(/<main[\\s\\S]*?<\\/main>/i);\n  if (scoped) body = scoped[0];\n  const text = body\n    .replace(/<(script|style|noscript|svg|nav|footer|header|form|aside)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<!--[\\s\\S]*?-->/g, ' ')\n    .replace(/<\\/(p|div|li|h[1-6]|br|tr)>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '\"')\n    .replace(/&#39;|&apos;/g, \"'\").replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n    .split('\\n').map((l) => l.replace(/\\s+/g, ' ').trim()).filter(Boolean)\n    .join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n\n  return {\n    title: title.replace(/\\s+/g, ' ').trim(),\n    caption: desc,\n    transcript: text,\n    transcript_source: text ? 'page_text' : 'none',\n    author: { name: author },\n    published_at: published,\n  };\n}\n\n// ------------------------------------------------------------- per-actor ----\nfunction mapRecord(platform, r) {\n  switch (platform) {\n    case 'youtube': {\n      const subs = arr(r.subtitles);\n      // Prefer a manual track over auto-generated; the model gets punctuation.\n      const best = subs.find((s) => s && s.type && !/auto/i.test(s.type)) || subs[0] || {};\n      const text = subtitlesToText(pick(best.plaintext, best.text, best.srt, best.vtt));\n      return {\n        title: pick(r.title),\n        caption: pick(r.text, r.description),\n        transcript: text,\n        transcript_source: text ? (/auto/i.test(str(best.type)) ? 'youtube_auto_captions'\n                                                                : 'youtube_captions') : 'none',\n        subtitle_language: pick(best.language),\n        published_at: pick(r.date, r.uploadDate),\n        duration_seconds: toSeconds(r.duration),\n        thumbnail: pick(r.thumbnailUrl),\n        media_url: '',   // the actor returns no direct stream; see below\n        author: { name: pick(r.channelName), url: pick(r.channelUrl),\n                  followers: num(r.numberOfSubscribers) },\n        engagement: { views: num(r.viewCount), likes: num(r.likes),\n                      comments: num(r.commentsCount) },\n        hashtags: tags(r.text),\n      };\n    }\n\n    case 'tiktok': {\n      const vm = dot(r, 'videoMeta') || {};\n      // subtitleLinks are download URLs, not inline text — the Fetch Subtitles\n      // step picks them up. Inline fields are checked first in case a future\n      // actor version starts embedding the text.\n      const inline = subtitlesToText(pick(r.transcript, r.subtitles, vm.subtitles));\n      const link = arr(vm.subtitleLinks)\n        .find((s) => s && /^en/i.test(str(s.language))) || arr(vm.subtitleLinks)[0] || {};\n      return {\n        title: '',\n        caption: pick(r.text),\n        transcript: inline,\n        transcript_source: inline ? 'tiktok_subtitles' : 'none',\n        subtitle_url: pick(link.downloadLink, link.url),\n        subtitle_language: pick(link.language),\n        published_at: pick(r.createTimeISO, dot(r, 'createTime')),\n        duration_seconds: toSeconds(dot(r, 'videoMeta.duration')),\n        thumbnail: pick(vm.coverUrl, dot(r, 'videoMeta.coverUrl'), r.covers),\n        media_url: pick(vm.downloadAddr, vm.playAddr, dot(r, 'videoMeta.downloadAddr')),\n        author: { name: pick(dot(r, 'authorMeta.nickName'), dot(r, 'authorMeta.name')),\n                  handle: pick(dot(r, 'authorMeta.name')),\n                  followers: num(dot(r, 'authorMeta.fans')) },\n        engagement: { views: num(r.playCount), likes: num(r.diggCount),\n                      comments: num(r.commentCount), shares: num(r.shareCount),\n                      saves: num(r.collectCount) },\n        hashtags: arr(r.hashtags).map((h) => (typeof h === 'string' ? h : '#' + str(h.name)))\n                                 .filter(Boolean),\n      };\n    }\n\n    case 'instagram': {\n      const isVideo = /video|reel|clip/i.test(pick(r.type, r.productType));\n      return {\n        title: '',\n        caption: pick(r.caption, r.alt),\n        transcript: '',\n        transcript_source: 'none',\n        published_at: pick(r.timestamp),\n        duration_seconds: toSeconds(r.videoDuration),\n        thumbnail: pick(r.displayUrl),\n        media_url: isVideo ? pick(r.videoUrl) : '',\n        author: { name: pick(r.ownerFullName), handle: pick(r.ownerUsername),\n                  url: r.ownerUsername ? 'https://www.instagram.com/' + str(r.ownerUsername) : '' },\n        engagement: { views: num(r.videoPlayCount, r.videoViewCount),\n                      likes: num(r.likesCount), comments: num(r.commentsCount) },\n        hashtags: arr(r.hashtags).map((h) => (str(h).startsWith('#') ? str(h) : '#' + str(h))),\n        mentions: arr(r.mentions).map(str),\n      };\n    }\n\n    case 'facebook': {\n      const media = arr(r.media);\n      const vid = media.find((m) => m && /video/i.test(str(m.__typename || m.type)));\n      return {\n        title: '',\n        caption: pick(r.text, r.message),\n        transcript: '',\n        transcript_source: 'none',\n        published_at: pick(r.time, r.date),\n        duration_seconds: toSeconds(vid && (vid.length_in_second || vid.duration)),\n        thumbnail: pick(vid && (vid.thumbnail || vid.thumbnailUrl), r.thumbnailUrl),\n        media_url: pick(vid && (vid.videoUrl || vid.url), r.videoUrl),\n        author: { name: pick(dot(r, 'user.name'), r.pageName),\n                  url: pick(dot(r, 'user.profileUrl'), r.facebookUrl) },\n        engagement: { likes: num(r.likes, dot(r, 'reactionsCount'), dot(r, 'reactions.like')),\n                      comments: num(r.comments, r.commentsCount),\n                      shares: num(r.shares, r.sharesCount),\n                      views: num(r.viewsCount, r.videoViewCount) },\n        hashtags: tags(r.text),\n      };\n    }\n\n    case 'linkedin': {\n      const p = r.post || r;\n      const media = arr(r.media);\n      const vid = media.find((m) => m && /video/i.test(str(m.type)));\n      const st = r.stats || {};\n      return {\n        title: '',\n        caption: pick(p.text),\n        transcript: '',\n        transcript_source: 'none',\n        published_at: pick(dot(p, 'created_at.date'), dot(p, 'created_at.timestamp')),\n        duration_seconds: vid && vid.duration ? Math.round(Number(vid.duration) / 1000) : null,\n        thumbnail: pick(vid && vid.thumbnail, media[0] && media[0].thumbnail),\n        media_url: pick(vid && (vid.url || vid.video_url)),\n        author: { name: pick(dot(r, 'author.name')), url: pick(dot(r, 'author.profile_url')),\n                  headline: pick(dot(r, 'author.headline')) },\n        engagement: { likes: num(st.total_reactions), comments: num(st.comments),\n                      shares: num(st.shares) },\n        hashtags: tags(p.text),\n        post_type: pick(p.type),\n      };\n    }\n\n    case 'twitter': {\n      const media = arr(r.extendedEntities && r.extendedEntities.media)\n        .concat(arr(r.media)).filter(Boolean);\n      const vid = media.find((m) => m && /video|animated/i.test(str(m.type)));\n      const variants = arr(vid && vid.video_info && vid.video_info.variants)\n        .filter((v) => v && /mp4/i.test(str(v.content_type)))\n        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));\n      // A long-form X article carries its body in contentState blocks.\n      const article = r.article || {};\n      const blocks = arr(dot(article, 'contentState.blocks')).map((b) => str(b && b.text))\n                       .filter(Boolean).join('\\n');\n      return {\n        title: pick(article.title),\n        caption: pick(r.text, r.fullText),\n        transcript: blocks,\n        transcript_source: blocks ? 'x_article_body' : 'none',\n        published_at: pick(r.createdAt),\n        duration_seconds: vid && vid.video_info ? toSeconds(vid.video_info.duration_millis) : null,\n        thumbnail: pick(vid && vid.media_url_https, media[0] && media[0].media_url_https),\n        media_url: pick(variants[0] && variants[0].url),\n        author: { name: pick(dot(r, 'author.name')), handle: pick(dot(r, 'author.userName')),\n                  url: pick(dot(r, 'author.url')), followers: num(dot(r, 'author.followers')) },\n        engagement: { views: num(r.viewCount), likes: num(r.likeCount),\n                      comments: num(r.replyCount), shares: num(r.retweetCount),\n                      saves: num(r.bookmarkCount), quotes: num(r.quoteCount) },\n        hashtags: tags(r.text),\n        language: pick(r.lang),\n      };\n    }\n\n    default:\n      return {};\n  }\n}\n\n// ------------------------------------------------------------------ build ---\nlet mapped = {};\nlet extractionError = '';\nlet rawRecord = null;\n\nif (job.route === 'web') {\n  if (status >= 400 || !bodyRaw) {\n    extractionError = 'page fetch returned HTTP ' + status;\n  } else {\n    mapped = fromHtml(typeof bodyRaw === 'string' ? bodyRaw : JSON.stringify(bodyRaw));\n    if (!str(mapped.transcript) && !str(mapped.caption)) {\n      extractionError = 'page fetched but no readable text was found (likely JS-rendered)';\n    }\n  }\n} else {\n  const items = Array.isArray(bodyRaw) ? bodyRaw\n              : Array.isArray(bodyRaw && bodyRaw.items) ? bodyRaw.items : [];\n  if (status >= 400) {\n    extractionError = 'Apify actor ' + job.actor_id + ' returned HTTP ' + status +\n      (bodyRaw && bodyRaw.error ? ' — ' + str(bodyRaw.error.message || bodyRaw.error) : '');\n  } else if (!items.length) {\n    extractionError = 'actor ran but returned no items — the post is probably private, ' +\n      'deleted, age-restricted or region-locked';\n  } else {\n    // Some actors emit an error row rather than failing the run.\n    const bad = items.find((it) => it && (it.error || it.errorDescription) && !it.text && !it.caption);\n    if (bad) {\n      extractionError = 'actor reported: ' + pick(bad.errorDescription, bad.error);\n    } else {\n      rawRecord = items[0];\n      mapped = mapRecord(job.platform, rawRecord);\n    }\n  }\n}\n\nconst transcript = str(mapped.transcript);\nconst caption = str(mapped.caption);\nconst mediaUrl = str(mapped.media_url);\nconst subtitleUrl = str(mapped.subtitle_url);\n\n// A video with neither spoken words nor a subtitle track is the case AssemblyAI\n// exists for. A text post with no transcript is simply a text post.\nconst needsSubtitleFetch = !transcript && !!subtitleUrl;\nconst needsTranscription = !extractionError && !transcript && !needsSubtitleFetch\n                           && job.kind === 'video' && !!mediaUrl;\n\nif (!extractionError && job.kind === 'video' && !transcript && !needsSubtitleFetch\n    && !needsTranscription) {\n  warnings.push('video had no captions and the actor returned no downloadable media — ' +\n                'analysis runs on the caption text alone');\n}\nif (!extractionError && !transcript && !caption) {\n  extractionError = 'nothing usable came back: no caption, no transcript';\n}\n\nreturn [{ json: {\n  ...job,\n  record: {\n    schema_version: '1.0',\n    record_id: job.record_id,\n    bucket: job.bucket,\n    platform: job.platform,\n    kind: job.kind,\n    native_id: job.native_id,\n    url: job.canonical_url,\n    submitted_url: job.submitted_url,\n    client_why: job.client_why,\n    title: str(mapped.title),\n    caption,\n    transcript,\n    transcript_source: str(mapped.transcript_source) || 'none',\n    subtitle_language: str(mapped.subtitle_language),\n    published_at: str(mapped.published_at),\n    duration_seconds: mapped.duration_seconds ?? null,\n    author: mapped.author || {},\n    engagement: mapped.engagement || {},\n    hashtags: arr(mapped.hashtags),\n    mentions: arr(mapped.mentions),\n    media: { thumbnail: str(mapped.thumbnail), media_url: mediaUrl },\n    extraction: {\n      route: job.route,\n      actor_id: job.actor_id || null,\n      http_status: status,\n      fetched_at: new Date().toISOString(),\n      error: extractionError || null,\n      warnings,\n    },\n  },\n  subtitle_url: subtitleUrl,\n  media_url: mediaUrl,\n  needs_subtitle_fetch: needsSubtitleFetch,\n  needs_transcription: needsTranscription,\n  extraction_failed: !!extractionError,\n  extraction_error: extractionError,\n  raw_record: rawRecord,\n} }];"
+      },
+      "id": "normalize-content-record",
+      "name": "Normalize Content Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.extraction_failed }}",
+              "rightValue": "false",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "extraction-ok?",
+      "name": "Extraction OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.needs_subtitle_fetch }}",
+                    "rightValue": "true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "fetch subtitles"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.needs_transcription }}",
+                    "rightValue": "true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "transcribe"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "already have text"
+        }
+      },
+      "id": "transcript-route",
+      "name": "Transcript Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1380,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.subtitle_url }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-subtitle-file",
+      "name": "Fetch Subtitle File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The subtitle branch: TikTok hands back a download link rather than the text,\n// so we fetched the file and now fold it into the record.\n//\n// The base record is re-read from Normalize Content Record rather than carried\n// through the HTTP node, because that node replaced $json with the file body.\n// That node definitely ran this iteration, so the lookup is safe — unlike a\n// lookup into a branch that may not have run, which would silently return the\n// PREVIOUS link's data.\nconst base = $('Normalize Content Record').first().json;\nconst res = $input.first().json;\nconst status = Number(res.statusCode ?? res.status ?? 200);\nconst body = res.body !== undefined ? res.body : res;\n\nconst raw = typeof body === 'string' ? body : '';\n\n// Same cleaner as the inline path — see Normalize Content Record for why the\n// duplicate-line collapse matters.\nfunction subtitlesToText(input) {\n  const s = String(input || '').trim();\n  if (!s) return '';\n  const out = [];\n  for (let line of s.split(/\\r?\\n/)) {\n    line = line.trim();\n    if (!line) continue;\n    if (/^WEBVTT/i.test(line)) continue;\n    if (/^(NOTE|STYLE|REGION)\\b/.test(line)) continue;\n    if (/^\\d+$/.test(line)) continue;\n    if (line.includes('-->')) continue;\n    line = line.replace(/<[^>]+>/g, '').trim();\n    if (!line) continue;\n    const prev = out[out.length - 1];\n    if (prev === line) continue;\n    if (prev && prev.endsWith(line)) continue;\n    if (prev && line.startsWith(prev)) { out[out.length - 1] = line; continue; }\n    out.push(line);\n  }\n  return out.join(' ').replace(/\\s+/g, ' ').trim();\n}\n\nconst text = status < 400 ? subtitlesToText(raw) : '';\nconst warnings = (base.record.extraction.warnings || []).slice();\nif (!text) {\n  warnings.push('subtitle file could not be read (HTTP ' + status +\n    ') — falling back to the caption text');\n}\n\nreturn [{ json: {\n  ...base,\n  fetched_transcript: text,\n  fetched_transcript_source: text ? 'tiktok_subtitles' : '',\n  late_warnings: warnings,\n} }];"
+      },
+      "id": "attach-subtitle-text",
+      "name": "Attach Subtitle Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.media_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "user-agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+            },
+            {
+              "name": "referer",
+              "value": "={{ $json.canonical_url }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 900000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "download-media",
+      "name": "Download Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/upload",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "={{ Object.keys($binary)[0] }}",
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "upload-media-to-assemblyai",
+      "name": "Upload Media to AssemblyAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1820,
+        340
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hBCnYIZtRxMDh4GW",
+          "name": "Assemble AI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/transcript",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ audio_url: $json.upload_url, speech_models: ['universal-3-5-pro', 'universal-2'], speaker_labels: true, punctuate: true, format_text: true, language_detection: true }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "start-transcription",
+      "name": "Start Transcription",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2040,
+        340
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hBCnYIZtRxMDh4GW",
+          "name": "Assemble AI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "id": "wait-30s",
+      "name": "Wait 30s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2260,
+        340
+      ],
+      "webhookId": "nucleus-content-wait"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.assemblyai.com/v2/transcript/{{ $('Start Transcription').first().json.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "get-transcription-status",
+      "name": "Get Transcription Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2480,
+        340
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "hBCnYIZtRxMDh4GW",
+          "name": "Assemble AI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "completed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "completed"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "error",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "error"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $runIndex }}",
+                    "rightValue": 40,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "gave up"
+            }
+          ]
+        },
+        "looseTypeValidation": true,
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "still processing"
+        }
+      },
+      "id": "transcription-state",
+      "name": "Transcription State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2700,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The AssemblyAI branch: a video with no captions of any kind was downloaded,\n// uploaded and transcribed. Fold the result in.\n//\n// As on the subtitle branch, the base record comes from Normalize Content Record\n// (which always runs) and not from a node that may have been skipped.\nconst base = $('Normalize Content Record').first().json;\nconst t = $input.first().json;\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\nconst text = str(t.text);\nconst warnings = (base.record.extraction.warnings || []).slice();\n\nif (!text) {\n  warnings.push('AssemblyAI returned status \"' + str(t.status) + '\"' +\n    (t.error ? ' — ' + str(t.error) : '') + '; analysis runs on the caption alone');\n}\n\n// Speaker labels are on, so a two-voice piece (an interview clip, a duet, a\n// podcast cut) can be read back as dialogue rather than a wall of text.\nconst utterances = Array.isArray(t.utterances) ? t.utterances : [];\nconst speakers = [...new Set(utterances.map((u) => str(u && u.speaker)).filter(Boolean))];\nconst diarized = speakers.length > 1\n  ? utterances.map((u) => 'Speaker ' + str(u.speaker) + ': ' + str(u.text)).join('\\n')\n  : '';\n\nreturn [{ json: {\n  ...base,\n  fetched_transcript: diarized || text,\n  fetched_transcript_source: text ? 'assemblyai' : '',\n  transcription_meta: {\n    provider: 'assemblyai',\n    transcript_id: str(t.id),\n    status: str(t.status),\n    detected_language: str(t.language_code),\n    confidence: t.confidence == null ? null : Number(t.confidence),\n    audio_duration_seconds: t.audio_duration == null ? null : Number(t.audio_duration),\n    speaker_count: speakers.length,\n  },\n  late_warnings: warnings,\n} }];"
+      },
+      "id": "attach-transcription",
+      "name": "Attach Transcription",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2920,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Three branches converge here — captions already inline, subtitle file fetched,\n// or AssemblyAI transcription — and leave as one finished record plus the exact\n// text the model will read.\n//\n// Only ONE branch runs per loop pass (batch size is 1), so whichever item\n// arrives is the right one. Nothing looks sideways into a branch that may not\n// have executed.\nconst j = $input.first().json;\nconst rec = JSON.parse(JSON.stringify(j.record));\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\nconst n = (v) => (v == null || v === '' ? null : Number(v));\n\n// A transcript that arrived late (subtitle file / AssemblyAI) wins over the\n// empty string the normalizer left behind.\nconst late = str(j.fetched_transcript);\nif (late) {\n  rec.transcript = late;\n  rec.transcript_source = str(j.fetched_transcript_source) || rec.transcript_source;\n}\nif (Array.isArray(j.late_warnings)) rec.extraction.warnings = j.late_warnings;\nif (j.transcription_meta) rec.transcription = j.transcription_meta;\n\n// ------------------------------------------------------------ engagement ----\n// Engagement rate is what makes \"their best content\" checkable rather than a\n// matter of taste. It is only meaningful when we know the reach, so it stays\n// null rather than becoming a fabricated zero.\nconst e = rec.engagement || {};\nconst reach = n(e.views);\nconst interactions = ['likes', 'comments', 'shares', 'saves']\n  .map((k) => n(e[k]) || 0).reduce((a, b) => a + b, 0);\nrec.engagement.total_interactions = interactions || null;\nrec.engagement.engagement_rate_pct = reach && reach > 0\n  ? Math.round((interactions / reach) * 10000) / 100\n  : null;\n\n// ---------------------------------------------------------- source text -----\n// Claude reads this. Caption and transcript are kept separate and labelled,\n// because on short-form video they say different things: the caption is written\n// copy, the transcript is spoken copy, and the hook usually lives in the spoken\n// first line.\nconst MAX_CHARS = 400000;\nconst parts = [];\nparts.push('PLATFORM: ' + rec.platform + (rec.kind === 'video' ? ' (video)' : ' (text/image post)'));\nparts.push('BUCKET: ' + (rec.bucket === 'competitor'\n  ? \"A COMPETITOR'S content — not the client's own voice\"\n  : \"The CLIENT'S OWN content\"));\nparts.push('URL: ' + rec.url);\nif (rec.title) parts.push('TITLE: ' + rec.title);\nif (rec.author && rec.author.name) {\n  parts.push('AUTHOR: ' + rec.author.name +\n    (rec.author.handle ? ' (@' + rec.author.handle + ')' : '') +\n    (rec.author.followers ? ' — ' + rec.author.followers + ' followers' : ''));\n}\nif (rec.published_at) parts.push('PUBLISHED: ' + rec.published_at);\nif (rec.duration_seconds) parts.push('DURATION: ' + rec.duration_seconds + 's');\n\nconst metrics = Object.entries(rec.engagement)\n  .filter(([, v]) => v !== null && v !== undefined)\n  .map(([k, v]) => k + '=' + v);\nif (metrics.length) parts.push('ENGAGEMENT: ' + metrics.join('  '));\n\nparts.push('WHY THE CLIENT PICKED THIS: ' + (rec.client_why || '(no reason given)'));\nif (rec.hashtags && rec.hashtags.length) parts.push('HASHTAGS: ' + rec.hashtags.join(' '));\n\nparts.push('');\nparts.push('--- CAPTION / POST TEXT (written copy, verbatim) ---');\nparts.push(rec.caption || '(none)');\nparts.push('');\nparts.push('--- TRANSCRIPT (' + rec.transcript_source + ') ---');\nparts.push(rec.transcript || '(no transcript available for this item)');\n\nlet sourceText = parts.join('\\n');\nlet truncated = false;\nif (sourceText.length > MAX_CHARS) {\n  sourceText = sourceText.slice(0, MAX_CHARS);\n  truncated = true;\n}\n\nconst words = (rec.caption + ' ' + rec.transcript).trim().split(/\\s+/).filter(Boolean).length;\n\n// A short, stable, human-readable name — used for the Doc title and the file name.\nconst slug = (rec.title || rec.caption || rec.url)\n  .replace(/\\s+/g, ' ').trim().slice(0, 60).replace(/[\\\\/:*?\"<>|]/g, '-').trim();\nconst docTitle = [\n  rec.bucket === 'competitor' ? 'Competitor' : 'Organic',\n  rec.platform.charAt(0).toUpperCase() + rec.platform.slice(1),\n  slug || rec.native_id || 'content',\n].join(' - ');\n\nreturn [{ json: {\n  ...j,\n  record: rec,\n  source_text: sourceText,\n  source_truncated: truncated,\n  approx_words: words,\n  doc_title: docTitle,\n  file_base_name: (rec.bucket + '-' + rec.platform + '-' + (rec.native_id || 'item'))\n    .replace(/[^a-zA-Z0-9._-]/g, '-'),\n} }];"
+      },
+      "id": "build-source-text",
+      "name": "Build Source Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3160,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are the Nucleus Content Intelligence Agent for Flow Operations. You convert ONE piece of published social or web content - a short-form video, a post, a thread, an article - into structured intelligence that gets ingested into the client's Nucleus.\n\nTHE JOB\nThis piece was hand-picked by the client as one of their best, or as a competitor's best. Your job is to explain what it actually does and why it worked, in enough detail that a strategist could write the next ten pieces without ever watching this one. You are building the content-pattern layer and the customer-voice layer at the same time.\n\nNON-NEGOTIABLE RULES\n1. Verbatim means verbatim. Every field named quote, fingerprint, marker or text must contain the exact words from the caption or transcript. Remove stutters and filler only. If you cannot find real words for a claim, leave it empty and lower the confidence score - never invent a line that was not said.\n2. The hook is the first thing a viewer actually receives, not a summary of it. On video that is the opening spoken line; on a post it is the first line before the fold. Quote it exactly.\n3. Never fabricate. If the piece contains no offer, no CTA, no proof, no pricing, return an empty array. An honest empty array is worth more than a plausible guess.\n4. Read the metrics before you explain success. \"why_it_worked\" must be grounded in what the piece does plus what the engagement numbers show. If the numbers are missing, say the read is unverified and lower confidence rather than asserting it went viral.\n5. Pain is felt-experience, not a problem statement. \"Scheduling is inefficient\" is a problem. \"I rewrite the same three DMs every morning before I have even had coffee\" is a pain. Extract the second kind.\n6. Every desire gets three layers: what they said they want, what they actually want underneath it, and who it lets them believe they are.\n7. Separate written copy from spoken copy. The caption and the transcript are different registers and often carry different arguments. When they disagree, say so.\n8. Grade your own evidence. evidence_grade is VERIFIED when it rests on explicit words in the source, DERIVED when you inferred it from what is there, HYPOTHESIS when the source was too thin.\n9. COMPETITOR CONTENT IS NOT THE CLIENT'S VOICE. When BUCKET says competitor, fill competitor_read and do NOT put the competitor's phrasing into language_fingerprints - those feed the client's own voice model and must stay uncontaminated.\n10. No marketing voice, no hype, no summarising flourishes. Flat, specific, useful.\n\nSOURCE\n{{ $json.source_text }}",
+        "hasOutputParser": true,
+        "batching": {}
+      },
+      "id": "claude---content-intelligence",
+      "name": "Claude — Content Intelligence",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        3400,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-opus-5",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 16000,
+          "temperature": 0.2
+        }
+      },
+      "id": "claude-opus-5",
+      "name": "Claude Opus 5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        3340,
+        420
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "zeX6xqDpiHIiAopz",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"title\",\n    \"one_line_summary\",\n    \"hook\",\n    \"evidence_grade\",\n    \"confidence_0_100\"\n  ],\n  \"properties\": {\n    \"title\": {\n      \"type\": \"string\",\n      \"description\": \"Clean human title for this piece, max 90 chars. Describe the content, do not repeat the platform name.\"\n    },\n    \"one_line_summary\": {\n      \"type\": \"string\",\n      \"description\": \"One sentence, max 30 words: what this piece is and what it does to the viewer.\"\n    },\n    \"content_type\": {\n      \"type\": \"string\",\n      \"description\": \"talking-head short | demo | testimonial | listicle | story | carousel | thread | long-form article | podcast clip | ad-style | other\"\n    },\n    \"format_notes\": {\n      \"type\": \"string\",\n      \"description\": \"How it is constructed: pacing, cuts, on-screen text, B-roll, length. Empty string if not determinable from text alone.\"\n    },\n    \"hook\": {\n      \"type\": \"object\",\n      \"description\": \"The opening. Quote it exactly.\",\n      \"required\": [\n        \"text\"\n      ],\n      \"properties\": {\n        \"text\": {\n          \"type\": \"string\",\n          \"description\": \"The exact opening line, verbatim. Spoken line for video, first line before the fold for a post.\"\n        },\n        \"source\": {\n          \"type\": \"string\",\n          \"description\": \"transcript | caption | title\"\n        },\n        \"hook_type\": {\n          \"type\": \"string\",\n          \"description\": \"e.g. callout, contrarian claim, question, result reveal, mistake confession, negativity bias, curiosity gap, direct promise\"\n        },\n        \"why_it_stops_the_scroll\": {\n          \"type\": \"string\",\n          \"description\": \"One clause on the mechanism it uses on the viewer.\"\n        }\n      }\n    },\n    \"structure\": {\n      \"type\": \"array\",\n      \"description\": \"The beats in order. 3-10 entries. This is what makes the piece repeatable.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"beat\",\n          \"what_happens\"\n        ],\n        \"properties\": {\n          \"beat\": {\n            \"type\": \"string\",\n            \"description\": \"Short label, e.g. Hook, Agitate, Proof, Mechanism, Offer, CTA.\"\n          },\n          \"what_happens\": {\n            \"type\": \"string\",\n            \"description\": \"One sentence on what this beat does.\"\n          },\n          \"verbatim_marker\": {\n            \"type\": \"string\",\n            \"description\": \"The exact line where this beat starts. Empty string if none is identifiable.\"\n          }\n        }\n      }\n    },\n    \"core_promise\": {\n      \"type\": \"string\",\n      \"description\": \"What the viewer is promised, in the piece's own terms.\"\n    },\n    \"angle\": {\n      \"type\": \"string\",\n      \"description\": \"The specific argument or lens taken, not the topic. 'Topic: cold email. Angle: why personalisation is the reason your reply rate dropped.'\"\n    },\n    \"mechanism\": {\n      \"type\": \"string\",\n      \"description\": \"The named method, framework or reason-why the piece leans on. Empty string if there is none.\"\n    },\n    \"cta\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"text\": {\n          \"type\": \"string\",\n          \"description\": \"Exact CTA wording, verbatim. Empty string if the piece has no CTA.\"\n        },\n        \"type\": {\n          \"type\": \"string\",\n          \"description\": \"comment keyword | link in bio | follow | DM | book a call | none\"\n        },\n        \"placement\": {\n          \"type\": \"string\",\n          \"description\": \"Where it appears: opening, mid, end, caption only.\"\n        }\n      }\n    },\n    \"proof_used\": {\n      \"type\": \"array\",\n      \"description\": \"Concrete proof elements the piece uses: numbers, screenshots, named clients, timeframes, credentials. Verbatim where possible.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"language_fingerprints\": {\n      \"type\": \"array\",\n      \"description\": \"Exact phrases reusable verbatim in future copy. CLIENT CONTENT ONLY - leave empty for competitor content.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"verbatim_quotes\": {\n      \"type\": \"array\",\n      \"description\": \"5-20 exact lines worth keeping, word for word.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"quote\",\n          \"why_it_matters\",\n          \"nucleus_section\"\n        ],\n        \"properties\": {\n          \"quote\": {\n            \"type\": \"string\",\n            \"description\": \"Exact words. No cleanup beyond removing filler stutters.\"\n          },\n          \"why_it_matters\": {\n            \"type\": \"string\",\n            \"description\": \"One clause on the commercial significance.\"\n          },\n          \"nucleus_section\": {\n            \"type\": \"string\",\n            \"description\": \"Which Nucleus layer this feeds: Avatars | Pain Points | Desires | Journeys | Language Voice | Before After | Offer | Objections | Data Sources\"\n          }\n        }\n      }\n    },\n    \"pain_points\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"pain\"\n        ],\n        \"properties\": {\n          \"pain\": {\n            \"type\": \"string\",\n            \"description\": \"The felt experience, not the problem statement.\"\n          },\n          \"evidence_quote\": {\n            \"type\": \"string\",\n            \"description\": \"Exact supporting words. Empty string if inferred.\"\n          }\n        }\n      }\n    },\n    \"desires\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"surface\"\n        ],\n        \"properties\": {\n          \"surface\": {\n            \"type\": \"string\",\n            \"description\": \"What is stated.\"\n          },\n          \"true_desire\": {\n            \"type\": \"string\",\n            \"description\": \"What is actually wanted underneath.\"\n          },\n          \"identity_desire\": {\n            \"type\": \"string\",\n            \"description\": \"Who it lets them believe they are.\"\n          },\n          \"evidence_quote\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"objections_preempted\": {\n      \"type\": \"array\",\n      \"description\": \"Objections the piece handles before they are raised.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"objection\"\n        ],\n        \"properties\": {\n          \"objection\": {\n            \"type\": \"string\"\n          },\n          \"how_handled\": {\n            \"type\": \"string\"\n          },\n          \"underlying_identity_threat\": {\n            \"type\": \"string\"\n          }\n        }\n      }\n    },\n    \"audience_signals\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"avatar\": {\n          \"type\": \"string\",\n          \"description\": \"Who this is plainly aimed at.\"\n        },\n        \"awareness_level\": {\n          \"type\": \"string\",\n          \"description\": \"unaware | problem-aware | solution-aware | product-aware | most-aware\"\n        },\n        \"sophistication_level\": {\n          \"type\": \"string\",\n          \"description\": \"1-5 with a clause of justification.\"\n        },\n        \"buying_stage\": {\n          \"type\": \"string\"\n        }\n      }\n    },\n    \"why_it_worked\": {\n      \"type\": \"array\",\n      \"description\": \"Grounded reasons this piece performed, tied to both craft and the engagement numbers supplied. Say plainly when the numbers are absent.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"replicable_pattern\": {\n      \"type\": \"object\",\n      \"description\": \"The transferable template. This is the single most useful field for producing the next piece.\",\n      \"properties\": {\n        \"name\": {\n          \"type\": \"string\",\n          \"description\": \"Short memorable name for the pattern.\"\n        },\n        \"template\": {\n          \"type\": \"string\",\n          \"description\": \"The beat-by-beat template with slots, e.g. '[Contrarian claim about X] -> [cost of believing it] -> ...'.\"\n        },\n        \"when_to_use\": {\n          \"type\": \"string\"\n        }\n      }\n    },\n    \"competitor_read\": {\n      \"type\": \"object\",\n      \"description\": \"COMPETITOR CONTENT ONLY. Leave every field empty for the client's own content.\",\n      \"properties\": {\n        \"positioning\": {\n          \"type\": \"string\",\n          \"description\": \"How this competitor is positioning themselves in this piece.\"\n        },\n        \"what_they_own\": {\n          \"type\": \"string\",\n          \"description\": \"The idea or territory this piece stakes a claim to.\"\n        },\n        \"gap_for_client\": {\n          \"type\": \"string\",\n          \"description\": \"What they are not saying that the client could own.\"\n        },\n        \"do_not_copy\": {\n          \"type\": \"string\",\n          \"description\": \"What would be a mistake to imitate, and why.\"\n        }\n      }\n    },\n    \"nucleus_routing\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"section\",\n          \"contribution\"\n        ],\n        \"properties\": {\n          \"section\": {\n            \"type\": \"string\",\n            \"description\": \"Avatars | Pain Points | Desires | Journeys | Language Voice | Before After | Offer | Objections | Data Sources\"\n          },\n          \"contribution\": {\n            \"type\": \"string\",\n            \"description\": \"What this piece adds to that layer.\"\n          },\n          \"evidence_grade\": {\n            \"type\": \"string\",\n            \"description\": \"VERIFIED | DERIVED | HYPOTHESIS\"\n          }\n        }\n      }\n    },\n    \"open_questions\": {\n      \"type\": \"array\",\n      \"description\": \"What a strategist would still need to ask.\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"evidence_grade\": {\n      \"type\": \"string\",\n      \"description\": \"VERIFIED when the extraction rests on explicit words in the source, DERIVED when inferred, HYPOTHESIS when the source was too thin.\"\n    },\n    \"confidence_0_100\": {\n      \"type\": \"integer\",\n      \"description\": \"How much of this extraction rests on real source text rather than inference. A caption-only item with no transcript should score low.\"\n    }\n  }\n}"
+      },
+      "id": "content-output-schema",
+      "name": "Content Output Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        3520,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turns the model's structured JSON into (a) a markdown body, (b) a Google Docs\n// batchUpdate request array that renders real headings / bullets / bold, and\n// (c) the cleaned record that goes to the gate.\n//\n// The markdown -> Docs renderer is the same one the asset-intelligence workflow\n// uses, so both document families come out looking identical.\nconst src = $('Build Source Text').first().json;\nconst rec = src.record;\nconst d = $json.output || $json;\n\nconst A = (x) => (Array.isArray(x) ? x : (x ? [x] : []));\nconst S = (x) => (x === undefined || x === null || x === '' ? '-' : String(x));\nconst q = (x) => '\"' + String(x || '').trim() + '\"';\n\nconst md = [];\nconst H = (t) => md.push('# ' + t);\nconst H2 = (t) => { md.push(''); md.push('## ' + t); };\nconst H3 = (t) => { md.push(''); md.push('### ' + t); };\nconst P = (t) => md.push(String(t === undefined || t === null ? '' : t));\nconst LI = (t) => md.push('- ' + String(t));\nconst BLANK = () => md.push('');\nconst listOr = (items, empty) => {\n  const a = A(items).filter((x) => String(x || '').trim());\n  if (!a.length) P('(' + empty + ')'); else a.forEach(LI);\n};\n\nconst isCompetitor = rec.bucket === 'competitor';\n\n// ---------- header ----------\nH(d.title || rec.title || src.doc_title);\nBLANK();\nP('**Client:** ' + S(src._meta.company_name || src._meta.client_slug));\nP('**Bucket:** ' + (isCompetitor ? \"Competitor content\" : \"Client's own organic content\"));\nP('**Platform:** ' + S(rec.platform) + '  ·  **Type:** ' + S(d.content_type || rec.kind));\nP('**URL:** ' + S(rec.url));\nif (rec.author && rec.author.name) {\n  P('**Author:** ' + S(rec.author.name) + (rec.author.handle ? ' (@' + rec.author.handle + ')' : '')\n    + (rec.author.followers ? '  ·  ' + rec.author.followers + ' followers' : ''));\n}\nP('**Published:** ' + S(rec.published_at)\n  + (rec.duration_seconds ? '  ·  ' + rec.duration_seconds + 's' : ''));\nP('**Processed:** ' + new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC');\nP('**Evidence grade:** ' + S(d.evidence_grade) + '  ·  **Confidence:** ' + S(d.confidence_0_100) + '/100');\nP('**Transcript source:** ' + S(rec.transcript_source) + '  ·  ' + S(src.approx_words) + ' words');\n\nconst e = rec.engagement || {};\nconst metricLine = Object.entries(e).filter(([, v]) => v !== null && v !== undefined)\n  .map(([k, v]) => k.replace(/_/g, ' ') + ': ' + v).join('  ·  ');\nP('**Engagement:** ' + (metricLine || 'none reported by the platform'));\n\nP('**Why the client picked it:** ' + S(rec.client_why));\nif (src.source_truncated) P('**WARNING:** source text was truncated at 400,000 characters.');\nA(rec.extraction && rec.extraction.warnings).forEach((w) => P('**NOTE:** ' + w));\n\n// ---------- summary ----------\nH2('Summary');\nP('**' + S(d.one_line_summary) + '**');\n\nH2('The Hook');\nconst h = d.hook || {};\nP('> ' + S(h.text));\nBLANK();\nP('**Type:** ' + S(h.hook_type) + '  ·  **From:** ' + S(h.source));\nP(S(h.why_it_stops_the_scroll));\n\nH2('Structure');\nconst st = A(d.structure);\nif (!st.length) P('(no beats extracted)');\nelse st.forEach((b, i) => LI('**' + (i + 1) + '. ' + S(b.beat) + '** — ' + S(b.what_happens)\n  + (String(b.verbatim_marker || '').trim() ? '  ·  ' + q(b.verbatim_marker) : '')));\n\nH2('Argument');\nLI('**Core promise:** ' + S(d.core_promise));\nLI('**Angle:** ' + S(d.angle));\nLI('**Mechanism:** ' + S(d.mechanism));\nconst c = d.cta || {};\nLI('**CTA:** ' + (String(c.text || '').trim() ? q(c.text) : '(none)')\n  + '  ·  ' + S(c.type) + '  ·  ' + S(c.placement));\nif (d.format_notes) LI('**Format:** ' + S(d.format_notes));\n\nH3('Proof Used');\nlistOr(d.proof_used, 'none used');\n\nH3('Why It Worked');\nlistOr(d.why_it_worked, 'not assessed');\n\nH3('Replicable Pattern');\nconst rp = d.replicable_pattern || {};\nLI('**Name:** ' + S(rp.name));\nLI('**Template:** ' + S(rp.template));\nLI('**When to use:** ' + S(rp.when_to_use));\n\n// ---------- nucleus payload ----------\nH2('Nucleus Payload');\n\nH3('Verbatim Quotes');\nconst vq = A(d.verbatim_quotes);\nif (!vq.length) P('(no quotes extracted)');\nelse vq.forEach((v) => LI(q(v.quote) + ' — routes to ' + S(v.nucleus_section)\n  + ' · ' + S(v.why_it_matters)));\n\nH3('Language Fingerprints');\nif (isCompetitor) {\n  P(\"(skipped — this is a competitor's content and must not feed the client's voice model)\");\n} else {\n  P('Exact phrases, usable verbatim in copy.');\n  listOr(d.language_fingerprints, 'none extracted');\n}\n\nH3('Pain Points');\nconst pp = A(d.pain_points);\nif (!pp.length) P('(none extracted)');\nelse pp.forEach((p) => LI('**' + S(p.pain) + '**'\n  + (String(p.evidence_quote || '').trim() ? ' — ' + q(p.evidence_quote) : '')));\n\nH3('Desires');\nconst dz = A(d.desires);\nif (!dz.length) P('(none extracted)');\nelse dz.forEach((x) => LI('**Surface:** ' + S(x.surface) + ' · **True:** ' + S(x.true_desire)\n  + ' · **Identity:** ' + S(x.identity_desire)\n  + (String(x.evidence_quote || '').trim() ? ' — ' + q(x.evidence_quote) : '')));\n\nH3('Objections Pre-empted');\nconst ob = A(d.objections_preempted);\nif (!ob.length) P('(none extracted)');\nelse ob.forEach((x) => LI('**' + S(x.objection) + '** → handled: ' + S(x.how_handled)\n  + ' · identity threat: ' + S(x.underlying_identity_threat)));\n\nH3('Audience Signals');\nconst av = d.audience_signals || {};\nLI('**Avatar:** ' + S(av.avatar));\nLI('**Awareness level:** ' + S(av.awareness_level));\nLI('**Sophistication:** ' + S(av.sophistication_level));\nLI('**Buying stage:** ' + S(av.buying_stage));\n\nif (isCompetitor) {\n  H3('Competitor Read');\n  const cr = d.competitor_read || {};\n  LI('**Positioning:** ' + S(cr.positioning));\n  LI('**What they own:** ' + S(cr.what_they_own));\n  LI('**Gap for the client:** ' + S(cr.gap_for_client));\n  LI('**Do not copy:** ' + S(cr.do_not_copy));\n}\n\nH3('Nucleus Routing');\nconst nr = A(d.nucleus_routing);\nif (!nr.length) P('(no routing proposed)');\nelse nr.forEach((r) => LI('**' + S(r.section) + '** — ' + S(r.contribution)\n  + ' · grade: ' + S(r.evidence_grade)));\n\nH3('Open Questions');\nlistOr(d.open_questions, 'none raised');\n\n// ---------- appendix ----------\nH2('Appendix - Caption / Post Text');\nP(rec.caption || '(none)');\n\nH2('Appendix - Transcript');\nP('Source: ' + S(rec.transcript_source)\n  + (rec.transcription && rec.transcription.detected_language\n     ? ' · language: ' + rec.transcription.detected_language : ''));\nBLANK();\nString(rec.transcript || '(no transcript available)').split(/\\n/).forEach((line) => P(line));\n\nconst markdown = md.join('\\n');\n\n// ---------- markdown -> Google Docs batchUpdate ----------\nlet text = '';\nconst paraStyles = [];\nconst bulletRanges = [];\nconst boldRanges = [];\n\nfor (const raw of markdown.split('\\n')) {\n  let line = raw;\n  let style = 'NORMAL_TEXT';\n  let bullet = false;\n\n  if (line.startsWith('### ')) { style = 'HEADING_3'; line = line.slice(4); }\n  else if (line.startsWith('## ')) { style = 'HEADING_2'; line = line.slice(3); }\n  else if (line.startsWith('# ')) { style = 'HEADING_1'; line = line.slice(2); }\n  else if (line.startsWith('- ')) { bullet = true; line = line.slice(2); }\n\n  // strip ** markers, recording absolute bold ranges as we go\n  let clean = '';\n  let open = null;\n  const lineStart = text.length;\n  for (let i = 0; i < line.length; i++) {\n    if (line[i] === '*' && line[i + 1] === '*') {\n      if (open === null) open = lineStart + clean.length;\n      else { boldRanges.push({ s: open, e: lineStart + clean.length }); open = null; }\n      i++;\n      continue;\n    }\n    clean += line[i];\n  }\n  if (open !== null) boldRanges.push({ s: open, e: lineStart + clean.length });\n\n  text += clean + '\\n';\n  const end = text.length;\n  paraStyles.push({ s: lineStart, e: end, style });\n  if (bullet) bulletRanges.push({ s: lineStart, e: end });\n}\n\nconst requests = [{ insertText: { location: { index: 1 }, text } }];\n\nfor (const p of paraStyles) {\n  if (p.style === 'NORMAL_TEXT') continue;\n  requests.push({\n    updateParagraphStyle: {\n      range: { startIndex: 1 + p.s, endIndex: 1 + p.e },\n      paragraphStyle: { namedStyleType: p.style },\n      fields: 'namedStyleType',\n    },\n  });\n}\n\nfor (const b of boldRanges) {\n  if (b.e <= b.s) continue;\n  requests.push({\n    updateTextStyle: {\n      range: { startIndex: 1 + b.s, endIndex: 1 + b.e },\n      textStyle: { bold: true },\n      fields: 'bold',\n    },\n  });\n}\n\n// merge contiguous bullet paragraphs, then apply bottom-up\nconst merged = [];\nfor (const b of bulletRanges) {\n  const last = merged[merged.length - 1];\n  if (last && last.e === b.s) last.e = b.e;\n  else merged.push({ s: b.s, e: b.e });\n}\nfor (let i = merged.length - 1; i >= 0; i--) {\n  requests.push({\n    createParagraphBullets: {\n      range: { startIndex: 1 + merged[i].s, endIndex: 1 + merged[i].e },\n      bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE',\n    },\n  });\n}\n\nreturn [{ json: {\n  doc_title: src.doc_title,\n  file_base_name: src.file_base_name,\n  markdown,\n  requests,\n  // The cleaned record. This exact object is what reaches the gate, and after\n  // approval becomes a nucleus_assets row.\n  cleaned: {\n    ...rec,\n    processed_at: new Date().toISOString(),\n    execution_id: src._meta.execution_id,\n    approx_words: src.approx_words,\n    source_truncated: src.source_truncated,\n    analysis: d,\n  },\n} }];"
+      },
+      "id": "compose-content-doc",
+      "name": "Compose Content Doc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "fields",
+              "value": "id,name,webViewLink,parents,driveId"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.doc_title, mimeType: 'application/vnd.google-apps.document', parents: [ $('Current Content Item').first().json.docs_folder_id ] }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "create-content-doc",
+      "name": "Create Content Doc",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3880,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "LwNfT1TnChJWfElt",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://docs.googleapis.com/v1/documents/{{ $json.id }}:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: $('Compose Content Doc').first().json.requests }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "write-doc-content",
+      "name": "Write Doc Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4100,
+        200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "LwNfT1TnChJWfElt",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One finished item, on its way back into the loop to be collected.\nconst doc = $('Create Content Doc').first().json;\nconst composed = $('Compose Content Doc').first().json;\n\nreturn [{ json: {\n  ok: true,\n  ...composed.cleaned,\n  doc_url: doc.webViewLink || (doc.id ? 'https://docs.google.com/document/d/' + doc.id + '/edit' : ''),\n  doc_id: doc.id || '',\n  doc_title: composed.doc_title,\n} }];"
+      },
+      "id": "result-ok",
+      "name": "Result OK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4320,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One link that could not be extracted.\n//\n// It still travels back into the loop and still reaches the gate. A link the\n// client hand-picked and we silently dropped is worse than one that arrives\n// carrying its own error — the review card can then say plainly that four of\n// eleven pieces came back empty, and a human decides whether that is\n// acceptable before anything reaches Nucleus.\nconst j = $input.first().json;\nconst rec = j.record || {};\n\nreturn [{ json: {\n  ok: false,\n  ...rec,\n  analysis: null,\n  doc_url: '',\n  error: j.extraction_error || 'extraction failed',\n  processed_at: new Date().toISOString(),\n} }];"
+      },
+      "id": "result-failed",
+      "name": "Result Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Everything the loop collected leaves here as ONE gate call carrying two\n// categories.\n//\n// Why two parts in one call: organic_content and competitor_content settle\n// together or not at all — they come from the same submission and the same\n// run. Reporting them separately would let the gate see a half-settled batch\n// and, on an unlucky retry, post a review card missing a category that was\n// seconds away from landing.\n//\n// This node also handles the \"client submitted nothing\" case, which still has\n// to reach the gate. A category that never reports is a category the gate waits\n// on forever, and a batch that collects forever never posts a card at all.\nconst items = $input.all().map((i) => i.json);\nconst meta = $('Build Extraction Jobs').first().json._meta;\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\n\nconst results = items.filter((r) => r && !r._empty && r.record_id);\nconst organic = results.filter((r) => r.bucket === 'organic');\nconst competitor = results.filter((r) => r.bucket === 'competitor');\n\nfunction partFor(key, rows, submittedCount) {\n  const usable = rows.filter((r) => r.ok);\n  const failed = rows.filter((r) => !r.ok);\n\n  // ready   -> at least one piece came back with real content\n  // skipped -> the client legitimately submitted nothing here\n  // failed  -> they submitted links and every single one failed\n  let status = 'ready';\n  if (!rows.length) status = submittedCount > 0 ? 'failed' : 'skipped';\n  else if (!usable.length) status = 'failed';\n\n  const errors = failed.map((r) => r.platform + ' ' + (r.native_id || r.url) + ': ' + str(r.error));\n  // Dropped links never became jobs (bad URL, a profile link, over the cap), so\n  // they are not in `rows` — but the client did submit them and the reviewer\n  // should see them.\n  const droppedHere = (meta.dropped || []).filter((dp) =>\n    key === 'organic_content' ? dp.bucket === 'organic' : dp.bucket === 'competitor');\n\n  return {\n    part: key,\n    status,\n    source: 'intake-step-7-extraction',\n    items: rows,\n    error: status === 'failed'\n      ? (errors.concat(droppedHere.map((dp) => dp.url + ': ' + dp.reason)).join(' | ')\n         || 'no usable content could be extracted')\n      : '',\n    summary: {\n      submitted: submittedCount,\n      extracted: usable.length,\n      failed: failed.length,\n      dropped: droppedHere.length,\n      dropped_detail: droppedHere.map((dp) => ({ url: dp.url, reason: dp.reason })),\n      with_transcript: usable.filter((r) => str(r.transcript)).length,\n      platforms: [...new Set(rows.map((r) => r.platform))].sort(),\n      transcript_sources: [...new Set(usable.map((r) => r.transcript_source).filter(Boolean))].sort(),\n    },\n  };\n}\n\nconst parts = [\n  partFor('organic_content', organic, meta.submitted_counts.organic),\n  partFor('competitor_content', competitor, meta.submitted_counts.competitor),\n];\n\nreturn [{ json: {\n  // The gate's Normalize Parts reads this shape directly (mode: explicit).\n  client: {\n    client_slug: meta.client_slug,\n    company_name: meta.company_name,\n    email: meta.client_email,\n  },\n  engines_active: meta.engines_active,\n  // Derived from the intake's own key so a resubmission of the SAME step 7\n  // payload is recognised, while a genuine re-fire (fire_count 2) is not\n  // mistaken for a duplicate of fire 1.\n  idempotency_key: (meta.idempotency_key || meta.client_slug + ':step7')\n    + ':extract:' + meta.fire_count,\n  parts,\n  _summary: {\n    client: meta.client_slug,\n    organic: parts[0].summary,\n    competitor: parts[1].summary,\n    execution_id: meta.execution_id,\n    is_resubmission: meta.is_resubmission,\n  },\n} }];"
+      },
+      "id": "build-gate-payload",
+      "name": "Build Gate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://exaltisgroup.app.n8n.cloud/webhook/nucleus-gate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "report-→-gate",
+      "name": "Report → Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        -40
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GATE_SECRET_CREDENTIAL_ID",
+          "name": "Nucleus Gate Secret"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The Slack line for this run. Says what landed, links every doc that was\n// written, and says just as plainly what did not — a run that quietly extracted\n// 6 of 14 links and reported \"done\" is how bad Nucleus data gets in.\nconst p = $('Build Gate Payload').first().json;\nconst s = p._summary;\nconst gate = $input.first().json;\n\nconst str = (v) => (v == null ? '' : String(v)).trim();\n// Slack link labels break on these; the URL itself must not be escaped.\nconst esc = (t) => str(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst clip = (t, n) => (str(t).length > n ? str(t).slice(0, n - 1) + '…' : str(t));\n\nconst MAX_LISTED = 12;\n\nconst line = (label, sum, status) => {\n  const bits = [sum.extracted + '/' + sum.submitted + ' extracted'];\n  if (sum.with_transcript) bits.push(sum.with_transcript + ' with transcript');\n  if (sum.failed) bits.push(sum.failed + ' failed');\n  if (sum.dropped) bits.push(sum.dropped + ' unusable link' + (sum.dropped === 1 ? '' : 's'));\n  const icon = status === 'ready' ? ':white_check_mark:'\n             : status === 'skipped' ? ':heavy_minus_sign:' : ':x:';\n  return icon + ' *' + label + '* — ' + bits.join(' · ')\n    + (sum.platforms.length ? '  _(' + sum.platforms.join(', ') + ')_' : '');\n};\n\n// Every piece, with its Google Doc. Someone reading this should be able to open\n// the analysis straight from Slack rather than hunting through Drive for a file\n// whose name they have to guess.\nconst docsFor = (label, part) => {\n  const items = Array.isArray(part.items) ? part.items : [];\n  if (!items.length) return [];\n\n  // A piece that failed analysis has no model-written title, so fall back to\n  // something a human can read rather than pasting a raw URL in as the label.\n  const shortUrl = (u) => str(u).replace(/^https?:\\/\\/(www\\.)?/, '').replace(/\\/$/, '');\n  const nameOf = (it) => (it.analysis && it.analysis.title) || it.doc_title || it.title ||\n    (it.platform && it.native_id ? it.platform + ' ' + it.native_id : '') ||\n    shortUrl(it.url) || 'item';\n\n  const rows = items.slice(0, MAX_LISTED).map((it) => {\n    const title = clip(esc(nameOf(it)), 80);\n    const plat = it.platform ? ' _(' + esc(it.platform) + ')_' : '';\n\n    // A piece that failed has no doc to link. Link the post the client gave us\n    // instead, so whoever investigates starts from the thing that broke.\n    if (it.ok === false || !str(it.doc_url)) {\n      const src = str(it.url) ? '<' + it.url + '|' + title + '>' : title;\n      return '• :x: ' + src + plat +\n             (str(it.error) ? ' — _' + esc(clip(it.error, 120)) + '_' : '');\n    }\n\n    const doc = '<' + it.doc_url + '|' + title + '>';\n    const src = str(it.url) ? '  ·  <' + it.url + '|source>' : '';\n    const noTranscript = !str(it.transcript) ? '  ·  _no transcript_' : '';\n    return '• ' + doc + plat + src + noTranscript;\n  });\n\n  if (items.length > MAX_LISTED) {\n    rows.push('• _…and ' + (items.length - MAX_LISTED) + ' more_');\n  }\n  return ['', '*' + label + '*', ...rows];\n};\n\nconst rows = [\n  '*Nucleus — best content extracted* for `' + s.client + '`'\n    + (s.is_resubmission ? '  _(resubmission)_' : ''),\n  line('Organic', s.organic, p.parts[0].status),\n  line('Competitor', s.competitor, p.parts[1].status),\n  ...docsFor('Organic content', p.parts[0]),\n  ...docsFor('Competitor content', p.parts[1]),\n];\n\n// Every unusable link, named. The client pasted these and expects them used.\nconst dropped = [...s.organic.dropped_detail, ...s.competitor.dropped_detail];\nif (dropped.length) {\n  rows.push('');\n  rows.push('*Links that could not be used:*');\n  dropped.slice(0, 10).forEach((d) => rows.push('• `' + esc(d.url) + '` — ' + esc(d.reason)));\n  if (dropped.length > 10) rows.push('• _…and ' + (dropped.length - 10) + ' more_');\n}\n\n// The gate answers 202 the moment it accepts the hand-off and decides about the\n// review card afterwards, so this cannot claim a card was posted. It reports\n// what it actually knows: whether the hand-off was accepted.\nconst status = Number((gate && (gate.statusCode ?? gate.status)) ?? 0);\nrows.push('');\nif (status && status < 400) {\n  rows.push(':inbox_tray: Handed to the asset gate. The review card posts once every ' +\n    'category this client owes has settled.');\n} else if (status === 404) {\n  // 404 from an n8n webhook is almost always the same thing, so say so rather\n  // than making someone go and find out.\n  rows.push(':warning: *The asset gate returned 404 — nothing reached Nucleus.* ' +\n    'The docs above are written and safe. A 404 on an n8n webhook nearly always means ' +\n    'the *Nucleus — Asset Gate* workflow is not **Active** (an inactive workflow only ' +\n    'answers on its `/webhook-test/` URL), or it has not been imported. Activate it, ' +\n    'then re-fire this step 7 submission.');\n} else {\n  rows.push(':warning: The asset gate did not accept the hand-off (HTTP ' +\n    (status || 'no response') + '). The extraction is fine and the docs are written, ' +\n    'but nothing will reach Nucleus until it is re-sent.');\n}\n\nreturn [{ json: { text: rows.join('\\n'), summary: s } }];"
+      },
+      "id": "build-batch-summary",
+      "name": "Build Batch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_REVIEW_CHANNEL_ID"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "mrkdwn": true
+        }
+      },
+      "id": "slack---extraction-complete",
+      "name": "Slack — Extraction Complete",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        920,
+        -40
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_WITH_YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_REVIEW_CHANNEL_ID"
+        },
+        "text": "=:rotating_light: *Nucleus best-content extraction failed*\nWorkflow: {{ $json.workflow.name }}\nNode: {{ $json.execution.lastNodeExecuted }}\nError: {{ $json.execution.error.message }}\nExecution: {{ $json.execution.url }}",
+        "otherOptions": {
+          "mrkdwn": true
+        }
+      },
+      "id": "slack---extraction-failed",
+      "name": "Slack — Extraction Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        480,
+        620
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_WITH_YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## 1 · Intake\n\nStep 7 of the Marketing Trident intake posts here when the client submits *your best existing content*.\n\nThe webhook authenticates itself: **Header Auth**, credential *Nucleus Content Webhook Secret* — header name `x-webhook-secret`, value the secret the Lovable app sends. A bad secret is rejected with 403 before an execution starts, so there is no secret stored in this workflow.\n\n**Build Extraction Jobs** routes on the URL, never on the client's dropdown — an actor that expects a TikTok URL cannot be handed a YouTube link because somebody picked the wrong option. Links that are profiles, playlists or typos are dropped here *by name*, and every dropped link is carried through to the Slack summary and the review card.",
+        "height": 400,
+        "width": 640,
+        "color": 6
+      },
+      "id": "note-41",
+      "name": "Note 41",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1140,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2 · The client folder, then one link at a time\n\nDocs go into a folder named EXACTLY the company name — `Anthropic`, not `Anthropic - Nucleus`. It is found or created ONCE, before the loop: the HTTP nodes run per input item, so letting every job through would fire one create call per link and leave a pile of identical folders.\n\nBatch size is 1 deliberately. Each pass makes a paid Apify call and may make an AssemblyAI call, so a failure has to cost one link, not the batch.\n\nBecause only one branch runs per pass, nodes downstream may safely read `$('Normalize Content Record')` — but must NEVER read a node on a branch that might not have run. That returns the *previous* link's data instead of failing, which is the worst possible outcome here.",
+        "height": 300,
+        "width": 560,
+        "color": 5
+      },
+      "id": "note-42",
+      "name": "Note 42",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        20,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3 · Getting the words out\n\nCheapest source first:\n\n1. **Native captions** — YouTube auto-captions, TikTok subtitle tracks. Free, already in the actor result.\n2. **Subtitle file** — TikTok returns a *link*, not text.\n3. **AssemblyAI** — only when a video has no captions at all. Downloads the media, uploads, transcribes with speaker labels.\n\nYouTube returns no downloadable stream, so a YouTube video with captions disabled ends up caption-only. It says so in the record and on the doc rather than pretending otherwise.",
+        "height": 340,
+        "width": 620,
+        "color": 3
+      },
+      "id": "note-43",
+      "name": "Note 43",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1380,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4 · Out\n\nOne Google Doc per piece, plus one cleaned JSON record.\n\n`organic_content` and `competitor_content` go to the gate **together**, in one call — they settle as a pair, and reporting them separately would let the gate post a card missing a category that was a second away from landing.\n\nCompetitor material never feeds `language_fingerprints`. That layer is the client's own voice and must stay uncontaminated.",
+        "height": 340,
+        "width": 620,
+        "color": 4
+      },
+      "id": "note-44",
+      "name": "Note 44",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        260,
+        -420
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook — Best Contents": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202 Accepted": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Jobs": {
+      "main": [
+        [
+          {
+            "node": "Any Content Submitted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Content Submitted?": {
+      "main": [
+        [
+          {
+            "node": "Client Folder Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Gate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Client Folder Query": {
+      "main": [
+        [
+          {
+            "node": "Find Client Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Client Folder": {
+      "main": [
+        [
+          {
+            "node": "Folder Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Folder Exists?": {
+      "main": [
+        [
+          {
+            "node": "Attach Folder to Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Client Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Client Folder": {
+      "main": [
+        [
+          {
+            "node": "Attach Folder to Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Folder to Jobs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Content": {
+      "main": [
+        [
+          {
+            "node": "Build Gate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Current Content Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Current Content Item": {
+      "main": [
+        [
+          {
+            "node": "Route Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Extraction": {
+      "main": [
+        [
+          {
+            "node": "Apify — Run Actor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Web Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify — Run Actor": {
+      "main": [
+        [
+          {
+            "node": "Normalize Content Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Web Page": {
+      "main": [
+        [
+          {
+            "node": "Normalize Content Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Content Record": {
+      "main": [
+        [
+          {
+            "node": "Extraction OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction OK?": {
+      "main": [
+        [
+          {
+            "node": "Transcript Route",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Result Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcript Route": {
+      "main": [
+        [
+          {
+            "node": "Fetch Subtitle File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download Media",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Source Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Subtitle File": {
+      "main": [
+        [
+          {
+            "node": "Attach Subtitle Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Subtitle Text": {
+      "main": [
+        [
+          {
+            "node": "Build Source Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Media": {
+      "main": [
+        [
+          {
+            "node": "Upload Media to AssemblyAI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Media to AssemblyAI": {
+      "main": [
+        [
+          {
+            "node": "Start Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Transcription": {
+      "main": [
+        [
+          {
+            "node": "Wait 30s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30s": {
+      "main": [
+        [
+          {
+            "node": "Get Transcription Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Transcription Status": {
+      "main": [
+        [
+          {
+            "node": "Transcription State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcription State": {
+      "main": [
+        [
+          {
+            "node": "Attach Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Attach Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 30s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Transcription": {
+      "main": [
+        [
+          {
+            "node": "Build Source Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Source Text": {
+      "main": [
+        [
+          {
+            "node": "Claude — Content Intelligence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Claude — Content Intelligence",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Content Output Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Claude — Content Intelligence",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude — Content Intelligence": {
+      "main": [
+        [
+          {
+            "node": "Compose Content Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Content Doc": {
+      "main": [
+        [
+          {
+            "node": "Create Content Doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Content Doc": {
+      "main": [
+        [
+          {
+            "node": "Write Doc Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Doc Content": {
+      "main": [
+        [
+          {
+            "node": "Result OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result OK": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result Failed": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gate Payload": {
+      "main": [
+        [
+          {
+            "node": "Report → Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report → Gate": {
+      "main": [
+        [
+          {
+            "node": "Build Batch Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Batch Summary": {
+      "main": [
+        [
+          {
+            "node": "Slack — Extraction Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Slack — Extraction Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": []
+}

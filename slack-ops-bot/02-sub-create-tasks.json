@@ -1,0 +1,667 @@
+{
+  "name": "Slack Ops Bot \u2014 02 Create Notion Tasks",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "e464f8fc-0122-5a20-bd03-90dd7048f183",
+      "name": "When Called by Router",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $json.thread_ts }}"
+            },
+            {
+              "name": "limit",
+              "value": "100"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a506e6ce-d1ad-56ed-8c96-5885f83a4f0b",
+      "name": "Slack \u2014 Thread Context",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1180,
+        300
+      ],
+      "notes": "Tasks are usually assigned across several messages, so the whole thread is the input, not just the mention.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/chat.getPermalink",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $('When Called by Router').first().json.channel }}"
+            },
+            {
+              "name": "message_ts",
+              "value": "={{ $('When Called by Router').first().json.message_ts }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "d9b83b5d-7d7d-5dc8-83d3-d85857e7e1de",
+      "name": "Slack \u2014 Permalink",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        300
+      ],
+      "notes": "Goes into the Notion page as a bookmark so anyone reading the task can jump back to the conversation that created it.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/people?select=*&is_active=eq.true&limit=500",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "81b2e685-7ec5-50b3-94a3-b177695341c2",
+      "name": "People Roster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -740,
+        300
+      ],
+      "notes": "This table is the whole assignment mechanism. A person with no row here cannot be assigned, and a person with a row but no notion_user_id gets a task with an empty Assignee field \u2014 the confirmation message calls both out explicitly.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Build the extraction prompt \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst ev     = $('When Called by Router').first().json;\nconst thread = $('Slack \u2014 Thread Context').first().json ?? {};\nconst people = $('People Roster').first().json?.body ?? [];\nconst TZ     = ev.tz || 'America/New_York';\n\nconst nameFor = (id) => {\n  const p = people.find((x) => x.slack_user_id === id);\n  return p ? (p.full_name || p.slack_handle || id) : id;\n};\nconst humanize = (s) => String(s ?? '')\n  .replace(/<@([A-Z0-9]+)(?:\\|[^>]*)?>/g, (_, id) => `@${nameFor(id)} [${id}]`)\n  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');\n\nconst msgs = Array.isArray(thread.messages) ? thread.messages : [];\nconst convo = msgs.slice(-40).map((m) => {\n  const who  = m.bot_id ? 'OpsBot' : nameFor(m.user);\n  const when = DateTime.fromSeconds(Number(m.ts)).setZone(TZ).toFormat('LLL d HH:mm');\n  const mark = m.ts === ev.message_ts ? '  <-- THE REQUEST' : '';\n  return `[${when}] ${who}: ${humanize(m.text).trim()}${mark}`;\n}).join('\\n');\n\n// The roster is the ONLY list of valid assignees. Anything the model invents\n// gets dropped downstream, so give it the exact IDs it is allowed to use.\nconst roster = people.filter((p) => p.is_active !== false).map((p) =>\n  `- ${p.full_name || p.slack_handle} | slack_user_id=${p.slack_user_id} | @${p.slack_handle || '?'}${p.notion_user_id ? '' : ' | NO NOTION ACCOUNT LINKED'}`\n).join('\\n');\n\nconst now = DateTime.now().setZone(TZ);\nconst parts = [];\nparts.push(`Today is ${now.toFormat('cccc, LLLL d, yyyy')} (${now.toISODate()}) in ${TZ}.`);\nparts.push(`The request was made by ${nameFor(ev.user)} [${ev.user}].`);\nparts.push('');\nparts.push('ASSIGNABLE PEOPLE \u2014 you may only use a slack_user_id from this list');\nparts.push(roster || '(roster is empty \u2014 return every task with assignee_slack_id null)');\nparts.push('');\nparts.push(msgs.length > 1 ? 'CONVERSATION (oldest first)' : 'MESSAGE');\nparts.push(convo || humanize(ev.text));\n\nreturn [{ json: { ...ev, agent_input: parts.join('\\n'), roster_size: people.length } }];\n"
+      },
+      "id": "163455ad-aa55-5cb8-87a9-73d8b62ca64d",
+      "name": "Build Extraction Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.agent_input }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You turn Slack conversations into Notion tasks. You are conservative by design: a missed task gets asked for again, a hallucinated task wastes someone's week.\n\nEXTRACT\n- Direct instructions (\"Dana, rebuild the pricing page by Friday\").\n- Accepted commitments (\"I'll take the migration\" \u2192 assign to the speaker).\n- Explicit action items in a recap.\n\nDO NOT EXTRACT\n- Questions, opinions, status updates, or things already finished.\n- Hypotheticals and musings: \"we should probably look at X someday\" is not a task.\n- Work that is already stated as done.\n- Anything you would have to invent an owner or a deliverable for.\n\nRULES\n- One task per distinct deliverable. \"Fix the header and update the footer\" is two tasks.\n- assignee_slack_id must be copied exactly from the roster or be null. Never guess, and never fall back to the requester just to fill the field.\n- Resolve dates against the date given in the input. A bare weekday always means the NEXT occurrence of it. If no deadline was stated, due_date is null.\n- Titles carry no names and no dates. Those are structured fields.\n- If nothing qualifies, return an empty tasks array and explain why in note. That is a correct answer, not a failure."
+            }
+          ]
+        }
+      },
+      "id": "77c35758-722b-5dd5-89e5-0f53955298bd",
+      "name": "Extract Tasks",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        -300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-opus-5",
+          "cachedResultName": "claude-opus-5"
+        },
+        "options": {
+          "maxTokensToSample": 4096
+        }
+      },
+      "id": "fb60b300-be2f-5c55-acbd-8669a0fdada2",
+      "name": "Claude Opus 5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        -380,
+        540
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_ANTHROPIC_CRED_ID",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"required\": [\n    \"tasks\",\n    \"note\"\n  ],\n  \"properties\": {\n    \"tasks\": {\n      \"type\": \"array\",\n      \"description\": \"Every concrete, assignable piece of work stated in the conversation. Empty array if there is none.\",\n      \"items\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"title\",\n          \"assignee_slack_id\",\n          \"due_date\",\n          \"due_phrase\",\n          \"priority\",\n          \"confidence\"\n        ],\n        \"properties\": {\n          \"title\": {\n            \"type\": \"string\",\n            \"description\": \"Imperative, specific, under 120 chars. 'Rebuild the pricing page hero', not 'pricing page'. No names, no dates \\u2014 those are separate fields.\"\n          },\n          \"details\": {\n            \"type\": \"string\",\n            \"description\": \"Any constraint, spec or context stated about this task. Empty string if none. Never invent detail.\"\n          },\n          \"assignee_slack_id\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"description\": \"The slack_user_id from the roster of the person who owns this. null if the conversation does not make it clear \\u2014 do NOT guess, and do NOT default to the requester.\"\n          },\n          \"assignee_name\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"description\": \"The name as written in the message, even if it is not on the roster. Used to tell the human who we could not match.\"\n          },\n          \"due_date\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"description\": \"YYYY-MM-DD, resolved against today's date given above. 'Friday' means the NEXT Friday. 'EOD'/'today' is today. null if no deadline was stated \\u2014 never invent one.\"\n          },\n          \"due_phrase\": {\n            \"type\": \"string\",\n            \"description\": \"The exact words that implied the deadline, verbatim ('by Friday', 'end of month'). Empty string if none. This is used to sanity-check your date arithmetic.\"\n          },\n          \"priority\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"High\",\n              \"Medium\",\n              \"Low\"\n            ],\n            \"description\": \"Only High if urgency was actually expressed. Default Medium.\"\n          },\n          \"confidence\": {\n            \"type\": \"number\",\n            \"description\": \"0-1. Below 0.5 the task is discarded. Score low for vague intentions ('we should think about X') and high for direct instructions.\"\n          }\n        }\n      }\n    },\n    \"note\": {\n      \"type\": \"string\",\n      \"description\": \"One short sentence for the human: anything ambiguous, anyone you could not match, or why you extracted nothing. Empty string if everything was clean.\"\n    }\n  }\n}"
+      },
+      "id": "e9c95679-ef08-592c-bd3a-77139ad98449",
+      "name": "Task Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -200,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 Validate the extraction and build real Notion page bodies \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n// Every Notion-specific name lives in this one map. If your database uses\n// different column names, set the n8n variables \u2014 nothing else needs editing.\nconst v = (k, d) => { try { return $vars[k] || d; } catch (e) { return d; } };\nconst PROPS = {\n  db:          v('NOTION_TASKS_DB_ID', 'REPLACE_NOTION_TASKS_DB_ID'),\n  title:       v('NOTION_PROP_TITLE', 'Name'),\n  assignee:    v('NOTION_PROP_ASSIGNEE', 'Assignee'),        // type: Person\n  due:         v('NOTION_PROP_DUE', 'Due'),                  // type: Date\n  status:      v('NOTION_PROP_STATUS', 'Status'),            // type: Status or Select\n  statusType:  v('NOTION_PROP_STATUS_TYPE', 'status'),       // 'status' | 'select'\n  statusTodo:  v('NOTION_PROP_STATUS_TODO', 'Not started'),\n  priority:    v('NOTION_PROP_PRIORITY', 'Priority'),        // type: Select\n  sourceUrl:   v('NOTION_PROP_SOURCE_URL', 'Slack Link'),    // type: URL\n  requester:   v('NOTION_PROP_REQUESTER', ''),               // optional Rich text\n};\n\nconst ev        = $('Build Extraction Input').first().json;\nconst out       = $input.first().json.output ?? {};\nconst people    = $('People Roster').first().json?.body ?? [];\nconst permalink = $('Slack \u2014 Permalink').first().json?.permalink ?? null;\nconst TZ        = ev.tz || 'America/New_York';\nconst today     = DateTime.now().setZone(TZ).startOf('day');\n\nconst WEEKDAYS = { monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7 };\n\nconst tasks = Array.isArray(out.tasks) ? out.tasks : [];\n\n// Drop anything the model was not sure about rather than filling Notion with junk.\nconst kept = tasks.filter((t) => t && String(t.title || '').trim().length > 3 && (t.confidence ?? 1) >= 0.5);\n\nif (!kept.length) {\n  return [{ json: {\n    ...ev,\n    has_tasks: false,\n    task_count: 0,\n    extraction_note: out.note || 'No concrete, assignable task was stated.',\n    rejected: tasks.length,\n  } }];\n}\n\nconst items = kept.map((t) => {\n  const person = people.find((p) => p.slack_user_id === t.assignee_slack_id) || null;\n\n  // \u2500\u2500 Due date: trust the model's parse, then check it against reality \u2500\u2500\u2500\u2500\u2500\n  let due = null;\n  let dueFlag = null;\n  if (typeof t.due_date === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(t.due_date)) {\n    let d = DateTime.fromISO(t.due_date, { zone: TZ }).startOf('day');\n    if (d.isValid) {\n      if (d < today) {\n        // \"due Friday\" resolved backwards is the classic LLM date bug. If the\n        // phrase names a weekday, roll forward to the next one instead.\n        const phrase = String(t.due_phrase || '').toLowerCase();\n        const hit = Object.keys(WEEKDAYS).find((w) => phrase.includes(w));\n        if (hit) {\n          let cand = today;\n          do { cand = cand.plus({ days: 1 }); } while (cand.weekday !== WEEKDAYS[hit]);\n          d = cand;\n          dueFlag = 'rolled forward to the next ' + hit;\n        } else {\n          dueFlag = 'date is in the past \u2014 left as stated';\n        }\n      }\n      if (d > today.plus({ days: 400 })) { d = null; dueFlag = 'implausibly far out, dropped'; }\n      due = d ? d.toISODate() : null;\n    }\n  }\n\n  const properties = {};\n  properties[PROPS.title] = { title: [{ text: { content: String(t.title).slice(0, 200) } }] };\n  if (due) properties[PROPS.due] = { date: { start: due } };\n  if (person && person.notion_user_id) {\n    properties[PROPS.assignee] = { people: [{ object: 'user', id: person.notion_user_id }] };\n  }\n  if (PROPS.statusType === 'status') {\n    properties[PROPS.status] = { status: { name: PROPS.statusTodo } };\n  } else {\n    properties[PROPS.status] = { select: { name: PROPS.statusTodo } };\n  }\n  if (t.priority) properties[PROPS.priority] = { select: { name: t.priority } };\n  if (permalink && PROPS.sourceUrl) properties[PROPS.sourceUrl] = { url: permalink };\n  if (PROPS.requester) {\n    properties[PROPS.requester] = { rich_text: [{ text: { content: 'Slack: ' + ev.user } }] };\n  }\n\n  const children = [];\n  if (t.details) {\n    children.push({ object: 'block', type: 'paragraph',\n      paragraph: { rich_text: [{ text: { content: String(t.details).slice(0, 1900) } }] } });\n  }\n  children.push({ object: 'block', type: 'paragraph', paragraph: { rich_text: [\n    { text: { content: 'Captured from Slack by OpsBot' } },\n  ] } });\n  if (permalink) {\n    children.push({ object: 'block', type: 'bookmark', bookmark: { url: permalink } });\n  }\n\n  return { json: {\n    ...ev,\n    has_tasks:        true,\n    task_count:       kept.length,\n    title:            String(t.title).trim(),\n    details:          t.details || null,\n    due_date:         due,\n    due_flag:         dueFlag,\n    due_phrase:       t.due_phrase || null,\n    priority:         t.priority || null,\n    assignee_slack:   person ? person.slack_user_id : null,\n    assignee_name:    person ? (person.full_name || person.slack_handle) : (t.assignee_name || null),\n    assignee_linked:  Boolean(person && person.notion_user_id),\n    slack_permalink:  permalink,\n    extraction_note:  out.note || null,\n    notion_body: { parent: { database_id: PROPS.db }, properties, children },\n  } };\n});\n\nreturn items;\n"
+      },
+      "id": "3bed1d19-c026-570e-ba09-9c3518f394fb",
+      "name": "Prepare Notion Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        300
+      ],
+      "notes": "Builds the complete Notion request body per task, so the HTTP node stays a dumb pipe.\n\nAlso where the LLM's date parse gets checked: a weekday that resolved into the past is rolled forward, an implausible far-future date is dropped, and both are reported back to the user rather than silently corrected.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-tasks",
+              "leftValue": "={{ $json.has_tasks }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "85916e5a-a7b3-56c8-92f9-18e17cbd833d",
+      "name": "Has Tasks?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/pages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Notion-Version",
+              "value": "2022-06-28"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notion_body) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "98dee576-de6e-5a11-95a3-07c5188b2574",
+      "name": "Notion \u2014 Create Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        200
+      ],
+      "notes": "Runs once per extracted task. neverError + onError=continue so one bad property name does not lose the other tasks \u2014 failures are collected and reported in the Slack confirmation instead.\n\nThe integration must be added as a connection on the database (Notion \u2192 \u22ef \u2192 Connections), otherwise every call returns object_not_found.",
+      "notesInFlow": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_NOTION_CRED_ID",
+          "name": "Notion Internal Integration"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.SUPABASE_URL }}/rest/v1/task_index",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation,resolution=merge-duplicates"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  notion_page_id: $json.id,\n  title: $('Prepare Notion Payloads').item.json.title,\n  assignee_slack: $('Prepare Notion Payloads').item.json.assignee_slack,\n  due_date: $('Prepare Notion Payloads').item.json.due_date,\n  priority: $('Prepare Notion Payloads').item.json.priority,\n  slack_channel: $('Prepare Notion Payloads').item.json.channel,\n  slack_ts: $('Prepare Notion Payloads').item.json.message_ts,\n  slack_permalink: $('Prepare Notion Payloads').item.json.slack_permalink,\n  created_by: $('Prepare Notion Payloads').item.json.user\n}) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "decb0aeb-e6b3-5c59-95f9-f7d7661aed04",
+      "name": "Mirror to task_index",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        200
+      ],
+      "notes": "Notion owns status; this table only remembers which Slack message a task came from so summaries can link back. Skipped silently when the Notion create failed and there is no page id.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// \u2500\u2500 One Slack message summarising everything that was written \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nconst created = $('Notion \u2014 Create Task').all().map((i) => i.json);\nconst prep    = $('Prepare Notion Payloads').all().map((i) => i.json);\nconst ev      = prep[0];\nconst TZ      = ev.tz || 'America/New_York';\n\nconst fmt = (iso) => iso ? DateTime.fromISO(iso, { zone: TZ }).toFormat('ccc LLL d') : null;\n\nconst L = [];\nconst rows = [];\nlet failed = 0;\n\ncreated.forEach((page, idx) => {\n  const src = prep[idx] ?? {};\n  // Notion answers 200 with an object that has no id when the request was\n  // rejected, and neverError=true means we have to look for that ourselves.\n  if (!page || !page.id) { failed++; rows.push({ src, page: null, error: page?.message || page?.code || 'unknown error' }); return; }\n  rows.push({ src, page, error: null });\n});\n\nconst ok = rows.filter((r) => !r.error);\n\nif (ok.length) {\n  L.push(ok.length === 1 ? '*Added 1 task to Notion*' : `*Added ${ok.length} tasks to Notion*`);\n  L.push('');\n  ok.forEach(({ src, page }) => {\n    const url  = page.url || null;\n    const who  = src.assignee_name ? `*${src.assignee_name}*` : '_unassigned_';\n    const when = src.due_date ? fmt(src.due_date) : '_no due date_';\n    L.push(`\u2022 ${url ? `<${url}|${src.title}>` : src.title}`);\n    L.push(`    ${who} \u00b7 due ${when}${src.priority ? ' \u00b7 ' + src.priority : ''}`);\n    if (src.due_flag)          L.push(`    \u26a0\ufe0f due date ${src.due_flag}`);\n    if (!src.assignee_slack)   L.push('    \u26a0\ufe0f nobody matched \u2014 reply with who owns this and I will set it');\n    else if (!src.assignee_linked) L.push(`    \u26a0\ufe0f ${src.assignee_name} has no Notion account linked in \\`people.notion_user_id\\`, so the Assignee field is empty`);\n    if (!src.due_date)         L.push('    \u26a0\ufe0f no due date, so it will never trigger a reminder');\n  });\n}\n\nif (failed) {\n  L.push('');\n  L.push(`*${failed} task${failed === 1 ? '' : 's'} failed to write to Notion*`);\n  rows.filter((r) => r.error).forEach(({ src, error }) => {\n    L.push(`\u2022 ${src.title} \u2014 \\`${String(error).slice(0, 180)}\\``);\n  });\n  L.push('_Usually a property name mismatch. Check the NOTION_PROP_* variables against the database._');\n}\n\nif (ev.extraction_note) {\n  L.push('');\n  L.push(`_${ev.extraction_note}_`);\n}\n\nreturn [{ json: { slack_text: L.join('\\n'), created: ok.length, failed } }];\n"
+      },
+      "id": "e2b3d39f-9f43-5a35-a298-9db23d40f94c",
+      "name": "Build Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        200
+      ],
+      "notes": "Runs once for all items. Reports what was written AND what silently would not have worked \u2014 empty assignee, no due date, rejected properties.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Prepare Notion Payloads').first().json.channel, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Prepare Notion Payloads').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6bfcacf4-7ca3-594c-a6fa-2b0e256649f4",
+      "name": "Slack \u2014 Confirm Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst ev = $input.first().json;\nconst L = [];\nL.push(\"I didn't find a concrete task to create in that.\");\nif (ev.extraction_note) L.push('');\nif (ev.extraction_note) L.push(`_${ev.extraction_note}_`);\nL.push('');\nL.push('Give me an owner and a deliverable and I will write it down, e.g.');\nL.push('`@OpsBot task for <@U01ABCDEF>: rebuild the pricing page hero, due Friday`');\nreturn [{ json: { slack_text: L.join('\\n') } }];\n"
+      },
+      "id": "5c45e5f9-794d-5a52-ad15-75123f25394b",
+      "name": "Build No-Task Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Prepare Notion Payloads').first().json.channel, text: $json.slack_text, mrkdwn: true, unfurl_links: false, unfurl_media: false, thread_ts: $('Prepare Notion Payloads').first().json.thread_ts }) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "496a5189-597a-576e-ab09-5365053b8145",
+      "name": "Slack \u2014 No Tasks Found",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        600,
+        440
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_SLACK_CRED_ID",
+          "name": "Slack \u2014 Ops Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "When Called by Router": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Thread Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Thread Context": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Permalink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack \u2014 Permalink": {
+      "main": [
+        [
+          {
+            "node": "People Roster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "People Roster": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Input": {
+      "main": [
+        [
+          {
+            "node": "Extract Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Extract Tasks",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Task Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Extract Tasks",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Tasks": {
+      "main": [
+        [
+          {
+            "node": "Prepare Notion Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Notion Payloads": {
+      "main": [
+        [
+          {
+            "node": "Has Tasks?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Tasks?": {
+      "main": [
+        [
+          {
+            "node": "Notion \u2014 Create Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build No-Task Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion \u2014 Create Task": {
+      "main": [
+        [
+          {
+            "node": "Mirror to task_index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mirror to task_index": {
+      "main": [
+        [
+          {
+            "node": "Build Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Confirm Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build No-Task Reply": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 No Tasks Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "timezone": "America/New_York",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "slack-ops-bot"
+    }
+  ]
+}

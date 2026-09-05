@@ -1,0 +1,133 @@
+{
+  "name": "Cost Ledger — B — On-demand Excel Export",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "ledger-export",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000001",
+      "name": "Webhook: ledger-export",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ledger-export"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Ledger",
+          "cachedResultName": "Ledger"
+        },
+        "options": {}
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000002",
+      "name": "Sheets: Read Ledger",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [220, -80],
+      "credentials": {
+        "googleApi": {
+          "id": "REPLACE_CREDENTIAL_ID",
+          "name": "Google Sheets (Service Account)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Jobs",
+          "cachedResultName": "Jobs"
+        },
+        "options": {}
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000003",
+      "name": "Sheets: Read Jobs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [220, 120],
+      "credentials": {
+        "googleApi": {
+          "id": "REPLACE_CREDENTIAL_ID",
+          "name": "Google Sheets (Service Account)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const jobId = $('Webhook: ledger-export').first().json.query.jobId;\nif (!jobId) throw new Error('Missing ?jobId= in request');\n\nconst ledger = $('Sheets: Read Ledger').all().map(i => i.json)\n  .filter(r => r['Job ID'] === jobId)\n  .sort((a, b) => new Date(a.Date) - new Date(b.Date));\nconst job = $('Sheets: Read Jobs').all().map(i => i.json).find(r => r['Job ID'] === jobId) || {};\n\nif (ledger.length === 0) throw new Error('No ledger entries for ' + jobId);\n\nconst subtotal = ledger.reduce((s, r) => s + Number(r.Amount || 0), 0);\nconst markup = Number(job['Markup %'] || 0);\nconst markupAmt = subtotal * markup;\nconst total = subtotal + markupAmt;\n\nconst rows = ledger.map(r => ({\n  Date: r.Date,\n  Description: r.Description,\n  Category: r.Category,\n  Amount: Number(r.Amount || 0),\n  'Receipt Ref': r['Receipt Ref / Link'] || ''\n}));\nrows.push({ Date: '', Description: '', Category: 'SUBTOTAL (cost)', Amount: subtotal, 'Receipt Ref': '' });\nrows.push({ Date: '', Description: '', Category: 'MARKUP (' + (markup * 100).toFixed(1) + '%)', Amount: markupAmt, 'Receipt Ref': '' });\nrows.push({ Date: '', Description: '', Category: 'TOTAL DUE', Amount: total, 'Receipt Ref': '' });\n\nreturn rows.map(json => ({ json }));"
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000004",
+      "name": "Filter + totals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, -80]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "fileName": "=Cost_Breakdown_{{ $('Webhook: ledger-export').first().json.query.jobId }}_{{ $now.format('yyyyMMdd') }}.xlsx",
+          "sheetName": "Cost Breakdown"
+        }
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000005",
+      "name": "Convert to XLSX",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [660, -80]
+    },
+    {
+      "parameters": {
+        "respondWith": "binary",
+        "options": {
+          "responseBinaryPropertyName": "data"
+        }
+      },
+      "id": "c2b2f002-0002-4002-8002-000000000006",
+      "name": "Respond with file",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [880, -80]
+    }
+  ],
+  "connections": {
+    "Webhook: ledger-export": {
+      "main": [
+        [
+          { "node": "Sheets: Read Ledger", "type": "main", "index": 0 },
+          { "node": "Sheets: Read Jobs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Sheets: Read Ledger": {
+      "main": [[{ "node": "Filter + totals", "type": "main", "index": 0 }]]
+    },
+    "Filter + totals": {
+      "main": [[{ "node": "Convert to XLSX", "type": "main", "index": 0 }]]
+    },
+    "Convert to XLSX": {
+      "main": [[{ "node": "Respond with file", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

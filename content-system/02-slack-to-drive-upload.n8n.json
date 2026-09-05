@@ -1,0 +1,1005 @@
+{
+  "name": "Content Sys — Slack to Drive Upload",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-drive-upload",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "2af0faab-e064-511b-92ee-9081f5e9d6a5",
+      "name": "Webhook — Slack Interactivity",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        0
+      ],
+      "webhookId": "d0549f9d-1075-5a9c-a88f-6200deb78f92"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "fb2da981-29fa-5e01-8557-26cf003e1dcc",
+              "name": "cfg_slack_signing_secret",
+              "value": "REPLACE_SLACK_SIGNING_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "d32408ca-d776-5b2e-a25e-a8a63bb9d58e",
+              "name": "cfg_drive_folder_id",
+              "value": "REPLACE_DRIVE_FOLDER_ID",
+              "type": "string"
+            },
+            {
+              "id": "a57a9956-489d-5938-a6ac-f6af5a560961",
+              "name": "cfg_drive_folder_map",
+              "value": "{}",
+              "type": "string"
+            },
+            {
+              "id": "543c2d4d-63a9-5964-801b-f54622c13246",
+              "name": "cfg_drive_id",
+              "value": "My Drive",
+              "type": "string"
+            },
+            {
+              "id": "8c12cd6c-628b-5279-9d8d-00023ca72793",
+              "name": "cfg_max_file_mb",
+              "value": 500,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "312383aa-696b-509f-89f3-7c5857751dd1",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -40,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack signs `v0:{timestamp}:{raw body}`. The HMAC itself is done by the Crypto\n// node rather than here, so this works regardless of which built-ins the Code\n// node sandbox exposes on a given n8n build.\n//\n// Read the webhook node by name, not $input: the Config node sits between us and\n// it, and only the webhook carries the raw bytes Slack actually signed.\nconst item    = $('Webhook — Slack Interactivity').first();\nconst headers = item.json.headers || {};\nconst ts      = String(headers['x-slack-request-timestamp'] || '');\nconst sig     = String(headers['x-slack-signature'] || '');\n\n// The webhook must have Options -> Raw Body enabled. Fall back to reconstructing\n// the form encoding if it is not, and say so loudly rather than silently\n// verifying a body that is not the one Slack signed.\nlet raw = '', rawSource = '';\nconst bin = item.binary && item.binary.data;\nif (bin && bin.data) {\n  raw = Buffer.from(bin.data, 'base64').toString('utf8');\n  rawSource = 'binary';\n} else if (typeof item.json.body === 'string') {\n  raw = item.json.body;\n  rawSource = 'string';\n} else if (item.json.body && typeof item.json.body.payload === 'string') {\n  raw = 'payload=' + encodeURIComponent(item.json.body.payload);\n  rawSource = 'reconstructed';\n} else if (item.json.body && typeof item.json.body === 'object') {\n  raw = JSON.stringify(item.json.body);\n  rawSource = 're-serialized-json';\n}\n\nconst now  = Math.floor(Date.now() / 1000);\nconst skew = Math.abs(now - Number(ts));\n\n// An unset secret otherwise surfaces as a baffling \"signature mismatch\".\nconst secret = String(($('Config').first().json || {}).cfg_slack_signing_secret || '');\n\nlet reason = '';\nif (!secret || secret.startsWith('REPLACE_'))\n                                 reason = 'Config: cfg_slack_signing_secret is not set';\nelse if (!ts || !sig)            reason = 'missing Slack signature headers';\nelse if (!raw)                   reason = 'empty request body';\nelse if (!Number.isFinite(skew)) reason = 'unparseable timestamp';\nelse if (skew > 300)             reason = 'timestamp outside the 5 minute replay window';\n\nreturn [{ json: {\n  sig_base:        'v0:' + ts + ':' + raw,\n  slack_signature: sig,\n  raw_body:        raw,\n  raw_source:      rawSource,\n  precheck_reason: reason,\n} }];"
+      },
+      "id": "628c7401-6e80-5971-bdee-2cc1e414082c",
+      "name": "Build Signature Base",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        180,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.sig_base }}",
+        "dataPropertyName": "computed_hmac",
+        "secret": "={{ $('Config').first().json.cfg_slack_signing_secret }}",
+        "encoding": "hex"
+      },
+      "id": "ea88cb3b-903f-5dce-b22e-cb0efa71587b",
+      "name": "HMAC SHA256",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Constant-time compare so a wrong signature leaks nothing through timing.\nconst j = $json;\nif (j.precheck_reason) {\n  return [{ json: { valid: false, reason: j.precheck_reason, raw_body: j.raw_body } }];\n}\n\nconst mine   = 'v0=' + String(j.computed_hmac || '');\nconst theirs = String(j.slack_signature || '');\n\nlet diff = mine.length ^ theirs.length;\nfor (let i = 0; i < Math.max(mine.length, theirs.length); i++) {\n  diff |= (mine.charCodeAt(i) || 0) ^ (theirs.charCodeAt(i) || 0);\n}\n\nreturn [{ json: {\n  valid: diff === 0,\n  reason: diff === 0 ? '' : 'signature mismatch (raw body source: ' + j.raw_source + ')',\n  raw_body: j.raw_body,\n} }];"
+      },
+      "id": "da42dc84-d1a7-5913-ba5c-3fd2e3769988",
+      "name": "Compare Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a4167988-5ae0-5536-b1b0-b9ed1ad7536b",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a2b37f14-f2a9-5c2f-b3a8-4debed1b73bd",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ 'rejected: ' + $json.reason }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "8a6fecd9-184a-56fa-8d08-e2999b252b08",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack posts application/x-www-form-urlencoded with a single `payload` field.\n//\n// Decoded by hand rather than with URLSearchParams: n8n Cloud runs Code nodes in\n// a task-runner sandbox that does NOT expose it, and the failure is a bare\n// \"URLSearchParams is not defined\" at runtime. Only plain JS below.\nfunction formField(raw, key) {\n  for (const pair of String(raw || '').split('&')) {\n    const eq = pair.indexOf('=');\n    const k  = eq === -1 ? pair : pair.slice(0, eq);\n    // form encoding writes space as '+', and a literal '+' as %2B, so this\n    // substitution is safe to do before decoding.\n    if (decodeURIComponent(k.replace(/\\+/g, ' ')) !== key) continue;\n    const v = eq === -1 ? '' : pair.slice(eq + 1);\n    return decodeURIComponent(v.replace(/\\+/g, ' '));\n  }\n  return '';\n}\n\nconst payload = JSON.parse(formField($input.first().json.raw_body, 'payload') || '{}');\n\nconst user = payload.user || {};\nconst base = { actor_id: user.id || '', actor: user.username || user.name || user.id || 'someone' };\n\n// --- the \"Upload to Drive\" button on a watcher card ------------------------\nif (payload.type === 'block_actions') {\n  const a = (payload.actions || [])[0] || {};\n  if (String(a.action_id || '') !== 'content_upload_to_drive') {\n    return [{ json: { kind: 'ignore', reason: 'unhandled action_id: ' + a.action_id } }];\n  }\n  let v = {};\n  try { v = JSON.parse(a.value || '{}'); } catch (_) {}\n\n  return [{ json: { ...base,\n    kind:      'upload',\n    source:    'button',\n    file_ids:  Array.isArray(v.f) ? v.f : [],\n    channel:   v.c || (payload.channel || {}).id || '',\n    thread_ts: v.t || '',\n    // The card we replace in place. Overwriting it is what stops a second click\n    // from starting a second upload — the button is gone before Drive is touched.\n    card_ts:   (payload.message || {}).ts || '',\n  } }];\n}\n\n// --- the \"Upload to Drive\" shortcut in a message's ⋮ menu ------------------\n// Lets anyone push an older file, or one shared before this was switched on.\nif (payload.type === 'message_action') {\n  if (String(payload.callback_id || '') !== 'content_upload_to_drive') {\n    return [{ json: { kind: 'ignore', reason: 'unhandled callback_id: ' + payload.callback_id } }];\n  }\n  const msg   = payload.message || {};\n  const files = Array.isArray(msg.files) ? msg.files : [];\n\n  return [{ json: { ...base,\n    kind:      'upload',\n    source:    'shortcut',\n    file_ids:  files.filter(f => f.id && !f.is_external && f.mode !== 'external').map(f => f.id),\n    channel:   (payload.channel || {}).id || '',\n    thread_ts: msg.thread_ts || msg.ts || '',\n    card_ts:   '',           // nothing to replace — we post a fresh status card\n  } }];\n}\n\nreturn [{ json: { kind: 'ignore', reason: 'unhandled interaction type: ' + payload.type } }];"
+      },
+      "id": "1c333ea8-45a7-5e66-8db3-fee0d059b99d",
+      "name": "Parse Interaction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "787b8c37-eade-5fec-baf1-88cf030b50bf",
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "upload",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "upload"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": 1,
+          "renameFallbackOutput": "ignore"
+        }
+      },
+      "id": "835b8dd6-aac0-5e75-8585-f6ce0539db5f",
+      "name": "Route Interaction",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1280,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "76fc8e12-7a08-56b8-8fc8-d3c83b64ec6a",
+      "name": "Ack Click",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "81c79638-a192-54d6-aec4-7c0a856f39cd",
+      "name": "Ignore",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1500,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $input.first().json;\nconst n = (j.file_ids || []).filter(Boolean).length;\n\nconst working = n\n  ? ':hourglass_flowing_sand:  Uploading ' + n + ' file' + (n === 1 ? '' : 's') + ' to Drive…'\n  : ':warning:  Nothing to upload — no files on that message that Slack actually stores.';\n\nreturn [{ json: { ...j,\n  file_count:   n,\n  has_files:    n > 0,\n  has_card:     !!j.card_ts,\n  working_text: working,\n} }];"
+      },
+      "id": "d16c0004-a43d-5572-b9ab-a1fc1df0ce47",
+      "name": "Claim Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1720,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2e09d979-de0a-51fa-8474-330f908d398f",
+              "leftValue": "={{ $json.has_card }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5ef84200-5f5a-5898-8090-375b52abe2c0",
+      "name": "Card Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1940,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, ts: $json.card_ts, text: $json.working_text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: $json.working_text } }] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "e026db43-f8a9-5a9a-9f77-467d3877ce3c",
+      "name": "Slack — Mark Card Working",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        -320
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.thread_ts, text: $json.working_text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: $json.working_text } }] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "3e3608a8-fa6a-5974-83e8-f2168edda495",
+      "name": "Slack — Post Status Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        -100
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Both branches converge here: chat.update and chat.postMessage each return the\n// channel + ts of the message we now own and will rewrite when the upload lands.\nconst src = $('Claim Card').first().json;\nconst api = $input.first().json || {};\n\nif (api.ok === false) {\n  throw new Error('Slack refused the status card: ' + (api.error || 'unknown'));\n}\n\nreturn [{ json: { ...src,\n  channel: api.channel || src.channel,\n  card_ts: api.ts || src.card_ts,\n} }];"
+      },
+      "id": "567a4370-6b84-59f3-a601-2ddbf9eda27d",
+      "name": "Normalize Card Ref",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2380,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $input.first().json;\n\n// No files -> return nothing. The card already says so, and every node\n// downstream is skipped, so this ends cleanly rather than posting twice.\nif (!src.has_files) return [];\n\n// Where in Drive this lands. A per-channel map keeps #ads and #organic apart\n// without a second workflow; DRIVE_FOLDER_ID is the catch-all.\nlet map = {};\nconst cfg = $('Config').first().json;\n\ntry { map = JSON.parse(cfg.cfg_drive_folder_map || '{}'); } catch (_) {}\n\nconst folder = map[src.channel] || cfg.cfg_drive_folder_id || '';\n\nreturn src.file_ids.map((id, i) => ({ json: { ...src,\n  file_id:   id,\n  idx:       i,\n  folder_id: folder,\n  drive_id:  cfg.cfg_drive_id || 'My Drive',\n} }));"
+      },
+      "id": "6622d4a8-8608-507d-a880-410245ef2df3",
+      "name": "Resolve File List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://slack.com/api/files.info",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "file",
+              "value": "={{ $json.file_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "13a5abaa-2754-5148-ab1c-76e22d92f03a",
+      "name": "Slack — files.info",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2820,
+        -200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item in, one item out, always — even for a file we refuse. Keeping the\n// arrays aligned is what lets `Collect Results` report per-file outcomes by index.\nconst ctx = $('Resolve File List').all();\nconst max = Number($('Config').first().json.cfg_max_file_mb || 100);\n\nreturn $input.all().map((it, i) => {\n  const c = (ctx[i] || {}).json || {};\n  const r = it.json || {};\n  const f = r.file || {};\n\n  let ok = true, reason = '';\n  if (!c.folder_id || String(c.folder_id).startsWith('REPLACE_'))\n                                        { ok = false; reason = 'no Drive folder configured — set `cfg_drive_folder_id` in the Config node'; }\n  else if (r.ok === false || r.error)        { ok = false; reason = 'Slack refused files.info: ' + (r.error || 'unknown'); }\n  else if (!f.id)                       { ok = false; reason = 'file not found, or the bot cannot see that channel'; }\n  else if (f.is_external || f.mode === 'external') { ok = false; reason = 'externally hosted — Slack stores only a link'; }\n  else if (!f.url_private_download)     { ok = false; reason = 'no download URL (file may have been deleted)'; }\n  else if (Number(f.size || 0) > max * 1024 * 1024) { ok = false; reason = 'larger than the ' + max + ' MB limit'; }\n\n  const name = f.name || f.title || (c.file_id + '.bin');\n\n  return { json: { ...c,\n    ok, reason,\n    file_name:    name,\n    mime:         f.mimetype || '',\n    size:         Number(f.size || 0),\n    permalink:    f.permalink || '',\n    download_url: ok ? f.url_private_download : '',\n  } };\n});"
+      },
+      "id": "43dd1116-584b-5896-afb1-02c2f109ae10",
+      "name": "Check File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.download_url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "options": {
+          "timeout": 600000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": true
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "eabd32d4-d3b3-5314-99ea-11ac45dc1842",
+      "name": "Slack — Download File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3260,
+        -200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Check File').all();\n\nreturn $input.all().map((it, i) => {\n  const c   = (ctx[i] || {}).json || {};\n  const bin = it.binary && it.binary.data;\n\n  let ok = c.ok, reason = c.reason;\n  if (ok) {\n    if (!bin) {\n      ok = false; reason = 'download returned no file body';\n    } else if (String(bin.mimeType || '').startsWith('text/html') &&\n               !String(c.mime || '').startsWith('text/html')) {\n      // Slack answers an unauthenticated file fetch with its sign-in page, at\n      // 200. Uploading that HTML to Drive would look like a success.\n      ok = false; reason = 'Slack returned its login page — the bot token is missing `files:read`';\n    }\n  }\n\n  // Dropping the binary on a bad item makes the Drive node fail fast on it\n  // instead of writing a placeholder, and `Collect Results` reports the reason.\n  return ok ? { json: { ...c, ok, reason }, binary: it.binary }\n            : { json: { ...c, ok, reason } };\n});"
+      },
+      "id": "4e567867-153f-54c6-9f4f-bc8242e525c9",
+      "name": "Verify Download",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "={{ $json.file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.drive_id }}"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.folder_id }}"
+        },
+        "options": {}
+      },
+      "id": "8f46dc52-ef3a-5bd8-8cc7-8f41ff83661a",
+      "name": "Drive — Upload File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3700,
+        -200
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "LwNfT1TnChJWfElt",
+          "name": "Google Drive"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Verify Download').all();\nconst res  = $input.all();\nconst card = $('Normalize Card Ref').first().json;\n\nconst okLines = [], badLines = [];\n\nmeta.forEach((m, i) => {\n  const f = m.json;\n  const r = (res[i] || {}).json || {};\n  const uploaded = f.ok && r.id && !r.error;\n\n  if (uploaded) {\n    const link = r.webViewLink || ('https://drive.google.com/file/d/' + r.id + '/view');\n    okLines.push('•  <' + link + '|' + (r.name || f.file_name) + '>');\n  } else {\n    const why = f.ok\n      ? ('Drive upload failed — ' + ((r.error && (r.error.message || r.error)) || 'unknown'))\n      : f.reason;\n    badLines.push('•  `' + f.file_name + '` — ' + why);\n  }\n});\n\nconst good = okLines.length, bad = badLines.length, total = good + bad;\n\nconst heading = bad === 0\n  ? ':white_check_mark:  *Uploaded ' + good + ' file' + (good === 1 ? '' : 's') + ' to Drive*'\n  : good === 0\n    ? ':x:  *Upload failed*'\n    : ':warning:  *Uploaded ' + good + ' of ' + total + ' files*';\n\nconst body = [heading];\nif (good) body.push(okLines.join('\\n'));\nif (bad)  body.push(':x:  *Skipped*\\n' + badLines.join('\\n'));\n\nconst folder = (meta[0] || {}).json ? meta[0].json.folder_id : '';\nconst context = 'Sent by <@' + card.actor_id + '>' +\n  (folder && folder !== 'root'\n    ? '  ·  <https://drive.google.com/drive/folders/' + folder + '|open the Drive folder>'\n    : '');\n\nconst blocks = [\n  { type: 'section', text: { type: 'mrkdwn', text: body.join('\\n\\n') } },\n  { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },\n];\n\nreturn [{ json: { body: {\n  channel: card.channel,\n  ts:      card.card_ts,\n  text:    heading.replace(/[*_`]/g, ''),\n  blocks,\n} } }];"
+      },
+      "id": "0376c418-78de-5fc0-a4a4-7e7aac50aaa1",
+      "name": "Collect Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3920,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "c024f1a7-f92e-58b3-a574-48f44890f893",
+      "name": "Slack — Update Card Done",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4140,
+        -200
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack refuses a write with HTTP 200 and `ok: false`, so the HTTP node sees a\n// success and continueRegularOutput passes it straight through. Without this,\n// a bot that is not in the channel looks exactly like a workflow that worked.\nconst r = $input.first().json || {};\n\nif (r.ok === false || r.error) {\n  const e = String(r.error || (r.error && r.error.message) || 'unknown');\n  const hint =\n    e === 'not_in_channel'    ? ' — invite the bot to the channel: /invite @Cassius' :\n    e === 'channel_not_found' ? ' — check the channel id in Config' :\n    e === 'missing_scope'     ? ' — the bot token is missing a scope (needs chat:write)' :\n    e === 'is_archived'       ? ' — the channel is archived' :\n    e === 'message_not_found' ? ' — the card was deleted before the upload finished' : '';\n  throw new Error('Slack refused the card: ' + e + hint);\n}\n\nreturn [{ json: { posted: true, channel: r.channel || '', ts: r.ts || '' } }];"
+      },
+      "id": "6b808638-d7ae-582d-a829-38853cd4c7ac",
+      "name": "Card Updated?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4360,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "width": 460,
+        "height": 260,
+        "content": "## ⚙️ Start here — `Config`\n\nEvery value you have to supply lives in that one node. Nothing else in either workflow needs editing.\n\nAnything still reading `REPLACE_…` is unset, and the workflow says so in plain words rather than failing strangely — an unset signing secret reports itself instead of surfacing as *signature mismatch*.\n\nThe `Config — Alerts` node down on the error branch is separate on purpose: that branch runs as its own execution when something throws, so it cannot read this one."
+      },
+      "id": "aaf974db-9919-5d25-a48e-b6bc45e12f9a",
+      "name": "Note — Config",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "width": 880,
+        "height": 260,
+        "content": "## 1 · Verify before anything else\n\nThis endpoint is public. Slack signs every request; an unsigned or replayed one must never reach Drive.\n\nThe HMAC is done by the **Crypto** node rather than in a Code node so it does not depend on which built-ins the Code sandbox exposes.\n\n⚠️ The webhook needs **Options → Raw Body** on. Slack signs the exact bytes it sent — a re-encoded body will not match. `Compare Signature` reports which source it used on a mismatch, so a misconfigured Raw Body is obvious instead of silent."
+      },
+      "id": "c7128f19-23ed-50cf-a953-b32d438c945f",
+      "name": "Note — Verify",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "width": 440,
+        "height": 300,
+        "content": "## 2 · Ack inside 3 seconds\n\nSlack retries anything slower and shows the clicker an error.\n\nThe 200 goes out **before** Slack or Drive is touched — a 40 MB video takes far longer than 3 seconds, and n8n keeps executing after the response node."
+      },
+      "id": "a2a5804e-9158-5430-8e3f-787e1e36be5d",
+      "name": "Note — Ack",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1460,
+        -560
+      ]
+    },
+    {
+      "parameters": {
+        "width": 480,
+        "height": 280,
+        "content": "## 3 · The click is claimed by overwriting the card\n\n`Mark Card Working` replaces the card with *Uploading…* — **the button is gone before Drive is touched.** A second click has nothing to press, so nothing uploads twice, and it needs no dedupe table.\n\nThe shortcut path has no card to claim, so it posts its own status message and rewrites that one instead."
+      },
+      "id": "29fa3648-a338-5411-8011-70b8d1d6e824",
+      "name": "Note — Claim",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2120,
+        -640
+      ]
+    },
+    {
+      "parameters": {
+        "width": 700,
+        "height": 300,
+        "content": "## 4 · One item per file, all the way through\n\n`files.info`, the download and the Drive upload all **continue on error**, so one bad file never kills the batch — and every item survives to the end, keeping the arrays index-aligned. `Collect Results` pairs them back up and reports per file.\n\n`Verify Download` checks the bytes are a file and not Slack's sign-in page, which is what an unauthenticated fetch returns — at status 200."
+      },
+      "id": "a1341447-d6e8-5552-98c8-0355ec70003c",
+      "name": "Note — Files",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2780,
+        -560
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "ceb7ad98-7917-5c14-9fb0-d9139e380354",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "249d5b2c-6c60-5ed9-8c6f-62b5ed5984e8",
+              "name": "cfg_alert_channel",
+              "value": "REPLACE_ALERT_CHANNEL_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "90f8b4b0-2ec6-5e73-a49d-a2e5b4566f19",
+      "name": "Config — Alerts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -40,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.cfg_alert_channel }}",
+          "mode": "id"
+        },
+        "text": "=:rotating_light: *Slack → Drive upload failed*\nnode: {{ $json.execution?.lastNodeExecuted }}\nerror: {{ $json.execution?.error?.message }}\nexecution: {{ $json.execution?.url }}",
+        "otherOptions": {}
+      },
+      "id": "3fef69aa-d1b8-591f-86f2-54bb887db56b",
+      "name": "Slack — Handler Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        180,
+        420
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "3BXNEWS7WjNo0iZO",
+          "name": "Agent Augustus"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Webhook — Slack Interactivity": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Signature Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Signature Base": {
+      "main": [
+        [
+          {
+            "node": "HMAC SHA256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HMAC SHA256": {
+      "main": [
+        [
+          {
+            "node": "Compare Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare Signature": {
+      "main": [
+        [
+          {
+            "node": "Signature Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config — Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config — Alerts": {
+      "main": [
+        [
+          {
+            "node": "Slack — Handler Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [
+          {
+            "node": "Parse Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Interaction": {
+      "main": [
+        [
+          {
+            "node": "Route Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Interaction": {
+      "main": [
+        [
+          {
+            "node": "Ack Click",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack Click": {
+      "main": [
+        [
+          {
+            "node": "Claim Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Card": {
+      "main": [
+        [
+          {
+            "node": "Card Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Card Exists?": {
+      "main": [
+        [
+          {
+            "node": "Slack — Mark Card Working",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack — Post Status Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Mark Card Working": {
+      "main": [
+        [
+          {
+            "node": "Normalize Card Ref",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Post Status Card": {
+      "main": [
+        [
+          {
+            "node": "Normalize Card Ref",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Card Ref": {
+      "main": [
+        [
+          {
+            "node": "Resolve File List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve File List": {
+      "main": [
+        [
+          {
+            "node": "Slack — files.info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — files.info": {
+      "main": [
+        [
+          {
+            "node": "Check File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check File": {
+      "main": [
+        [
+          {
+            "node": "Slack — Download File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Download File": {
+      "main": [
+        [
+          {
+            "node": "Verify Download",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Download": {
+      "main": [
+        [
+          {
+            "node": "Drive — Upload File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive — Upload File": {
+      "main": [
+        [
+          {
+            "node": "Collect Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Results": {
+      "main": [
+        [
+          {
+            "node": "Slack — Update Card Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack — Update Card Done": {
+      "main": [
+        [
+          {
+            "node": "Card Updated?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,492 @@
+{
+  "name": "Praxis Onboarding — Main",
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": [],
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "praxis-onboarding",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Webhook (form intake)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1120, 320],
+      "notes": "Category: Trigger. Receives the GHL or Notion form submission. Add Header Auth credential so only your form can call it.",
+      "notesInFlow": true,
+      "webhookId": "praxis-onboarding"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "f1", "name": "name", "value": "={{ $json.body.name }}", "type": "string" },
+            { "id": "f2", "name": "email", "value": "={{ $json.body.email }}", "type": "string" },
+            { "id": "f3", "name": "personType", "value": "={{ $json.body.personType }}", "type": "string" },
+            { "id": "f4", "name": "role", "value": "={{ $json.body.role }}", "type": "string" },
+            { "id": "f5", "name": "toolsNeeded", "value": "={{ $json.body.toolsNeeded }}", "type": "array" },
+            { "id": "f6", "name": "startDate", "value": "={{ $json.body.startDate }}", "type": "string" },
+            { "id": "f7", "name": "owner", "value": "={{ $json.body.owner }}", "type": "string" }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "node-normalise",
+      "name": "Normalise fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [-900, 320],
+      "notes": "Category: Data prep. Maps the raw payload to clean field names. Adjust the $json.body path if your form posts a different shape.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            { "id": "v1", "leftValue": "={{ $json.email }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } },
+            { "id": "v2", "leftValue": "={{ $json.name }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } },
+            { "id": "v3", "leftValue": "={{ $json.personType }}", "rightValue": "", "operator": { "type": "string", "operation": "notEmpty", "singleValue": true } }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-validate",
+      "name": "Validate required",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-680, 320],
+      "notes": "Category: Data prep. True output continues. False output stops and alerts the owner.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+                "combinator": "and",
+                "conditions": [ { "leftValue": "={{ $json.personType }}", "rightValue": "Team member", "operator": { "type": "string", "operation": "equals" } } ]
+              },
+              "renameOutput": true,
+              "outputKey": "Team member"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+                "combinator": "and",
+                "conditions": [ { "leftValue": "={{ $json.personType }}", "rightValue": "Client", "operator": { "type": "string", "operation": "equals" } } ]
+              },
+              "renameOutput": true,
+              "outputKey": "Client"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-route-person",
+      "name": "Route by person type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-460, 320],
+      "notes": "Category: Routing. Output Team member = internal path. Output Client = external path.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const item = $input.item.json;\nitem.permittedTools = Array.isArray(item.toolsNeeded) ? item.toolsNeeded : String(item.toolsNeeded || '').split(',').map(t => t.trim());\nreturn $input.item;"
+      },
+      "id": "node-internal-scope",
+      "name": "Internal scope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 120],
+      "notes": "Category: Routing. Team members may use all eight tools. Passes the full tool list through.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://admin.googleapis.com/admin/directory/v1/users",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "Bearer REPLACE_WITH_GOOGLE_OAUTH_TOKEN" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"primaryEmail\": \"{{ $json.email }}\",\n  \"name\": { \"givenName\": \"{{ $json.name.split(' ')[0] }}\", \"familyName\": \"{{ $json.name.split(' ').slice(1).join(' ') || $json.name }}\" },\n  \"password\": \"TempPraxis-{{ $now.toMillis() }}\",\n  \"changePasswordAtNextLogin\": true\n}",
+        "options": {}
+      },
+      "id": "node-google",
+      "name": "Create Google Workspace user",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-20, 120],
+      "notes": "Category: Provisioning - Google Workspace. Replace the Authorization header with a service-account OAuth token (scope admin.directory.user, delegated by a super admin).",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.zoom.us/v2/users",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "Bearer REPLACE_WITH_ZOOM_S2S_TOKEN" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"action\": \"create\",\n  \"user_info\": { \"email\": \"{{ $json.email }}\", \"type\": 1, \"first_name\": \"{{ $json.name.split(' ')[0] }}\", \"last_name\": \"{{ $json.name.split(' ').slice(1).join(' ') || $json.name }}\" }\n}",
+        "options": {}
+      },
+      "id": "node-zoom",
+      "name": "Create Zoom user",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [200, 120],
+      "notes": "Category: Provisioning - Zoom. Replace the Authorization header with a Server-to-Server OAuth token (scope user:write:admin).",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+                "combinator": "and",
+                "conditions": [ { "leftValue": "={{ $json.role }}", "rightValue": "Tech", "operator": { "type": "string", "operation": "contains" } } ]
+              },
+              "renameOutput": true,
+              "outputKey": "Tech"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+                "combinator": "and",
+                "conditions": [ { "leftValue": "={{ $json.role }}", "rightValue": "Marketing", "operator": { "type": "string", "operation": "contains" } } ]
+              },
+              "renameOutput": true,
+              "outputKey": "Marketing"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+                "combinator": "and",
+                "conditions": [ { "leftValue": "={{ $json.role }}", "rightValue": "Exec", "operator": { "type": "string", "operation": "contains" } } ]
+              },
+              "renameOutput": true,
+              "outputKey": "Executive"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra" }
+      },
+      "id": "node-route-role",
+      "name": "Route by role",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [420, 120],
+      "notes": "Category: Routing. Chooses the Notion portal template by role. Fallback output catches roles that match none.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "t1", "name": "templatePageId", "value": "3758469c258f809f8c12c379bb7b5fe9", "type": "string" },
+            { "id": "t2", "name": "permission", "value": "Member", "type": "string" },
+            { "id": "t3", "name": "roleGroup", "value": "Tech", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "node-vars-tech",
+      "name": "Tech portal vars",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [640, -40],
+      "notes": "Category: Data prep. Technology Company Portal template. Confirm the permission tier against your access table.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "m1", "name": "templatePageId", "value": "3758469c258f8001ad12c808aefd72ba", "type": "string" },
+            { "id": "m2", "name": "permission", "value": "Member", "type": "string" },
+            { "id": "m3", "name": "roleGroup", "value": "Marketing", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "node-vars-mktg",
+      "name": "Marketing portal vars",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [640, 120],
+      "notes": "Category: Data prep. Marketing Company Portal template.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "e1", "name": "templatePageId", "value": "REPLACE_WITH_EXECUTIVE_TEMPLATE_ID", "type": "string" },
+            { "id": "e2", "name": "permission", "value": "Teamspace Admin", "type": "string" },
+            { "id": "e3", "name": "roleGroup", "value": "Executive", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "node-vars-exec",
+      "name": "Executive portal vars",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [640, 280],
+      "notes": "Category: Data prep. No Executive template exists yet. Build one and paste its page id here, or point to the default template.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "d1", "name": "templatePageId", "value": "3708469c258f80e1b37fec1a3d17f724", "type": "string" },
+            { "id": "d2", "name": "permission", "value": "Member", "type": "string" },
+            { "id": "d3", "name": "roleGroup", "value": "General", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "node-vars-default",
+      "name": "Default portal vars",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [640, 440],
+      "notes": "Category: Data prep. Safe fallback for any role that does not match Tech, Marketing, or Executive. Uses the default template and least-privilege Member access, never admin.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": { "__rl": true, "value": "3708469c-258f-80c8-9e02-000bb31fba0f", "mode": "id" },
+        "title": "={{ $json.name }} — {{ $json.roleGroup }} portal",
+        "propertiesUi": {
+          "propertyValues": [
+            { "key": "Permission Access|select", "selectValue": "={{ $json.permission }}" },
+            { "key": "Status|status", "statusValue": "Draft" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-notion-portal",
+      "name": "Create team portal page",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [880, 120],
+      "notes": "Category: Notion portal. Creates the row in Company Team Portal DB with the role permission and Status Draft. Attach a Notion credential.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.notion.com/v1/blocks/{{ $json.templatePageId }}/children?page_size=100",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "Bearer REPLACE_WITH_NOTION_TOKEN" }, { "name": "Notion-Version", "value": "2022-06-28" } ] },
+        "options": {}
+      },
+      "id": "node-copy-blocks",
+      "name": "Copy template blocks (optional)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 120],
+      "disabled": true,
+      "notes": "Category: Notion portal. Disabled by default. Reads the template body so a follow-up PATCH can append it to the new page. The API cannot apply a template directly. For rich templates, leave disabled and raise a manual task to click the template button.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "#onboarding", "mode": "name" },
+        "text": "=New team member provisioned: {{ $json.name }} ({{ $json.role }}). Notion portal: {{ $json.roleGroup }}, access {{ $json.permission }}. Finish any manual steps and set the portal to Live.",
+        "otherOptions": {}
+      },
+      "id": "node-notify-internal",
+      "name": "Notify owner — internal",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [1320, 120],
+      "notes": "Category: Notification. Posts the summary to #onboarding. Attach a Slack bot credential with chat:write.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ok\",\n  \"path\": \"internal\",\n  \"name\": \"{{ $json.name }}\"\n}",
+        "options": {}
+      },
+      "id": "node-respond-internal",
+      "name": "Respond — internal",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1540, 120],
+      "notes": "Category: Response. Returns 200 to the form so the run closes cleanly.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const allowed = ['GHL', 'Slack'];\nconst item = $input.item.json;\nconst arr = Array.isArray(item.toolsNeeded) ? item.toolsNeeded : String(item.toolsNeeded || '').split(',').map(t => t.trim());\nitem.permittedTools = arr.filter(t => allowed.includes(t));\nitem.rejectedTools = arr.filter(t => !allowed.includes(t));\nreturn $input.item;"
+      },
+      "id": "node-client-scope",
+      "name": "Client scope (GHL + Slack only)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 520],
+      "notes": "Category: Routing. Enforces the hard rule: a client may only receive GHL and Slack. Everything else is recorded as rejected.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.slack.com/scim/v2/Users",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "Bearer REPLACE_WITH_SLACK_SCIM_TOKEN" }, { "name": "Content-Type", "value": "application/json" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"schemas\": [\"urn:scim:schemas:core:1.0\"],\n  \"userName\": \"{{ $json.email }}\",\n  \"emails\": [ { \"value\": \"{{ $json.email }}\", \"primary\": true } ]\n}",
+        "options": {}
+      },
+      "id": "node-slack-client",
+      "name": "Invite client to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-20, 520],
+      "notes": "Category: Provisioning - Slack. SCIM works on Business+ and Enterprise Grid only. On Pro, disable this and raise a manual channel-invite task.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": { "__rl": true, "value": "3708469c-258f-80c8-9e02-000bb31fba0f", "mode": "id" },
+        "title": "={{ $json.name }} — client (external)",
+        "propertiesUi": {
+          "propertyValues": [
+            { "key": "Permission Access|select", "selectValue": "Guest" },
+            { "key": "Status|status", "statusValue": "Draft" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-notion-client",
+      "name": "Log client portal (internal record)",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [200, 520],
+      "notes": "Category: Notion portal. Internal log only. The client gets no Notion access. Permission Access set to Guest for the record.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "#onboarding", "mode": "name" },
+        "text": "=New client onboarded: {{ $json.name }}. Granted: {{ $json.permittedTools }}. Rejected per policy: {{ $json.rejectedTools }}. No internal tools granted.",
+        "otherOptions": {}
+      },
+      "id": "node-notify-client",
+      "name": "Notify owner — client",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [420, 520],
+      "notes": "Category: Notification. Tells the owner exactly what the client got and what was blocked.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ok\",\n  \"path\": \"external\",\n  \"name\": \"{{ $json.name }}\"\n}",
+        "options": {}
+      },
+      "id": "node-respond-client",
+      "name": "Respond — client",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [640, 520],
+      "notes": "Category: Response. Returns 200 for the client path.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": { "__rl": true, "value": "#onboarding", "mode": "name" },
+        "text": "=Onboarding submission is missing required fields. Please review the form entry for {{ $json.email || 'unknown email' }}.",
+        "otherOptions": {}
+      },
+      "id": "node-alert-missing",
+      "name": "Alert missing fields",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [-460, 560],
+      "notes": "Category: Notification. Fires when validation fails. Nothing is provisioned.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"rejected\",\n  \"reason\": \"missing required fields\"\n}",
+        "options": { "responseCode": 422 }
+      },
+      "id": "node-respond-incomplete",
+      "name": "Stop — incomplete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [-240, 560],
+      "notes": "Category: Response. Returns 422 for incomplete submissions.",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Webhook (form intake)": { "main": [ [ { "node": "Normalise fields", "type": "main", "index": 0 } ] ] },
+    "Normalise fields": { "main": [ [ { "node": "Validate required", "type": "main", "index": 0 } ] ] },
+    "Validate required": { "main": [ [ { "node": "Route by person type", "type": "main", "index": 0 } ], [ { "node": "Alert missing fields", "type": "main", "index": 0 } ] ] },
+    "Route by person type": { "main": [ [ { "node": "Internal scope", "type": "main", "index": 0 } ], [ { "node": "Client scope (GHL + Slack only)", "type": "main", "index": 0 } ] ] },
+    "Internal scope": { "main": [ [ { "node": "Create Google Workspace user", "type": "main", "index": 0 } ] ] },
+    "Create Google Workspace user": { "main": [ [ { "node": "Create Zoom user", "type": "main", "index": 0 } ] ] },
+    "Create Zoom user": { "main": [ [ { "node": "Route by role", "type": "main", "index": 0 } ] ] },
+    "Route by role": { "main": [ [ { "node": "Tech portal vars", "type": "main", "index": 0 } ], [ { "node": "Marketing portal vars", "type": "main", "index": 0 } ], [ { "node": "Executive portal vars", "type": "main", "index": 0 } ], [ { "node": "Default portal vars", "type": "main", "index": 0 } ] ] },
+    "Tech portal vars": { "main": [ [ { "node": "Create team portal page", "type": "main", "index": 0 } ] ] },
+    "Marketing portal vars": { "main": [ [ { "node": "Create team portal page", "type": "main", "index": 0 } ] ] },
+    "Executive portal vars": { "main": [ [ { "node": "Create team portal page", "type": "main", "index": 0 } ] ] },
+    "Default portal vars": { "main": [ [ { "node": "Create team portal page", "type": "main", "index": 0 } ] ] },
+    "Create team portal page": { "main": [ [ { "node": "Copy template blocks (optional)", "type": "main", "index": 0 } ] ] },
+    "Copy template blocks (optional)": { "main": [ [ { "node": "Notify owner — internal", "type": "main", "index": 0 } ] ] },
+    "Notify owner — internal": { "main": [ [ { "node": "Respond — internal", "type": "main", "index": 0 } ] ] },
+    "Client scope (GHL + Slack only)": { "main": [ [ { "node": "Invite client to Slack", "type": "main", "index": 0 } ] ] },
+    "Invite client to Slack": { "main": [ [ { "node": "Log client portal (internal record)", "type": "main", "index": 0 } ] ] },
+    "Log client portal (internal record)": { "main": [ [ { "node": "Notify owner — client", "type": "main", "index": 0 } ] ] },
+    "Notify owner — client": { "main": [ [ { "node": "Respond — client", "type": "main", "index": 0 } ] ] },
+    "Alert missing fields": { "main": [ [ { "node": "Stop — incomplete", "type": "main", "index": 0 } ] ] }
+  }
+}
