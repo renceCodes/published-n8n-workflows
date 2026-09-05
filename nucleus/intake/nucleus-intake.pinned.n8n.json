@@ -1259,7 +1259,7 @@
       {
         "json": {
           "headers": {
-            "host": "exaltisgroup.app.n8n.cloud",
+            "host": "YOUR-INSTANCE.app.n8n.cloud",
             "content-type": "application/json",
             "x-webhook-secret": "REPLACE_WEBHOOK_SECRET"
           },
@@ -1270,8 +1270,8 @@
             "submitted_at": "2026-08-25T16:48:07.251Z",
             "idempotency_key": "flow-operations:onboarding.completed:1",
             "client": {
-              "email": "test@flowoperations.ai",
-              "name": "Clarence Co",
+              "email": "test@example.com",
+              "name": "Test User",
               "phone": "",
               "company_name": "Flow Operations",
               "company_url": "https://claude.ai/",
@@ -1299,8 +1299,8 @@
               "acknowledged": true
             },
             "payload": {
-              "name": "Clarence Co",
-              "email": "test@flowoperations.ai",
+              "name": "Test User",
+              "email": "test@example.com",
               "press": "THIS IS A TEST",
               "best_ads": [
                 {
@@ -1479,7 +1479,7 @@
                     {
                       "file_name": "sales call sample.MOV",
                       "storage_path": "dfd8cf94-d2d8-4937-b570-16f25a71160c/sales-calls/1787584393770-sales-call-sample.MOV",
-                      "signed_url": "https://xtwatiygrceaprbswcjv.supabase.co/storage/v1/object/sign/intake-uploads/REDACTED",
+                      "signed_url": "https://YOUR-PROJECT.supabase.co/storage/v1/object/sign/intake-uploads/REDACTED",
                       "signed_url_expires_at": "2026-09-01T16:48:06.754Z",
                       "mime_type": "video/quicktime",
                       "size_bytes": 92391654
@@ -1495,7 +1495,7 @@
               ]
             }
           },
-          "webhookUrl": "https://exaltisgroup.app.n8n.cloud/webhook/nucleus-submission",
+          "webhookUrl": "https://YOUR-INSTANCE.app.n8n.cloud/webhook/nucleus-submission",
           "executionMode": "production"
         }
       }

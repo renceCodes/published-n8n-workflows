@@ -1101,7 +1101,7 @@
               "social_handles_freetext": "Most of the real conversation happens on Reddit. People also compare us to ChatGPT constantly in Facebook groups for developers and writers."
             }
           },
-          "webhookUrl": "https://exaltisgroup.app.n8n.cloud/webhook/nucleus-scrape",
+          "webhookUrl": "https://YOUR-INSTANCE.app.n8n.cloud/webhook/nucleus-scrape",
           "executionMode": "test"
         }
       }

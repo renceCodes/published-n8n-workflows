@@ -35,6 +35,18 @@ the target instance before a workflow will run.
 - **Patch fragments and snippets.** Partial node sets used to patch a live
   workflow are not standalone workflows and are not published here.
 
+## Anonymisation
+
+Client and brand names have been replaced with neutral placeholders throughout,
+including inside node parameters, AI prompts and code comments. The n8n instance
+host, Supabase project references and sample contact details are placeholders
+(`YOUR-INSTANCE.app.n8n.cloud`, `YOUR-PROJECT.supabase.co`, `test@example.com`).
+The n8n instance fingerprint (`meta.instanceId`) has been stripped.
+
+Resource identifiers that a workflow needs in order to be intelligible — Google
+Sheets ids, Notion page ids, Drive folder ids — are left in place. They are not
+credentials, but point at real resources; replace them for your own instance.
+
 ## Importing
 
 n8n → Workflows → Import from File. Re-map credentials after import, and set

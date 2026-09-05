@@ -1,5 +1,5 @@
 {
-  "name": "Praxis Onboarding — Main",
+  "name": "Team Onboarding — Main",
   "active": false,
   "settings": { "executionOrder": "v1" },
   "tags": [],
@@ -7,7 +7,7 @@
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "praxis-onboarding",
+        "path": "team-onboarding",
         "authentication": "headerAuth",
         "responseMode": "responseNode",
         "options": {}
@@ -19,7 +19,7 @@
       "position": [-1120, 320],
       "notes": "Category: Trigger. Receives the GHL or Notion form submission. Add Header Auth credential so only your form can call it.",
       "notesInFlow": true,
-      "webhookId": "praxis-onboarding"
+      "webhookId": "team-onboarding"
     },
     {
       "parameters": {
@@ -123,7 +123,7 @@
         "headerParameters": { "parameters": [ { "name": "Authorization", "value": "Bearer REPLACE_WITH_GOOGLE_OAUTH_TOKEN" } ] },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"primaryEmail\": \"{{ $json.email }}\",\n  \"name\": { \"givenName\": \"{{ $json.name.split(' ')[0] }}\", \"familyName\": \"{{ $json.name.split(' ').slice(1).join(' ') || $json.name }}\" },\n  \"password\": \"TempPraxis-{{ $now.toMillis() }}\",\n  \"changePasswordAtNextLogin\": true\n}",
+        "jsonBody": "={\n  \"primaryEmail\": \"{{ $json.email }}\",\n  \"name\": { \"givenName\": \"{{ $json.name.split(' ')[0] }}\", \"familyName\": \"{{ $json.name.split(' ').slice(1).join(' ') || $json.name }}\" },\n  \"password\": \"TempPass-{{ $now.toMillis() }}\",\n  \"changePasswordAtNextLogin\": true\n}",
         "options": {}
       },
       "id": "node-google",

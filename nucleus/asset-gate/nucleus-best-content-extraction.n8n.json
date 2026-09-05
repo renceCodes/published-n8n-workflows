@@ -985,7 +985,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://exaltisgroup.app.n8n.cloud/webhook/nucleus-gate",
+        "url": "https://YOUR-INSTANCE.app.n8n.cloud/webhook/nucleus-gate",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
