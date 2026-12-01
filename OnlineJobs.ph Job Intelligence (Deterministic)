@@ -1,0 +1,1039 @@
+{
+  "name": "OnlineJobs.ph Job Intelligence (Deterministic)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 12
+            }
+          ]
+        }
+      },
+      "id": "1ccc72c8-05b2-4d0b-be51-e3ae88a67a76",
+      "name": "Daily Discovery Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -688,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "job_keyword",
+              "name": "job_keyword",
+              "type": "string",
+              "value": "AI Automation, n8n, AI Agents, Workflow Automation, Automation Developer, AI Engineer, Forward Deployed Engineer"
+            },
+            {
+              "id": "date_filter_days",
+              "name": "date_filter_days",
+              "type": "number",
+              "value": 1
+            },
+            {
+              "id": "country",
+              "name": "country",
+              "type": "string",
+              "value": "Philippines"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "6b8f94ba-ed38-4406-a09c-5074f89f6346",
+      "name": "CONFIG - Job Search Filters",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -464,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Candidate profile + grading settings.\n// This is the single source of truth for WHO the candidate is and HOW posts are\n// scored. Edit the values below, not the Code node logic.\n// The CONFIG Set node only holds search filters (keyword, days, country).\nconst profile = {\n  candidate_name: 'Clarence',\n  candidate_location: 'Philippines',\n  candidate_country: 'Philippines',\n  candidate_experience: 'Almost 3 years',\n  candidate_current_role: 'AI Automation Specialist',\n  candidate_portfolio_url: 'https://rencecodes.netlify.app/',\n  candidate_linkedin_url: '',\n  candidate_email: 'rencecode@gmail.com',\n  candidate_availability: 'Immediate',\n  candidate_work_preference: 'Remote',\n  candidate_timezone: 'Asia/Manila',\n  candidate_utc_offset: 8,\n  candidate_work_start_hour: 8,\n  candidate_work_end_hour: 18,\n  candidate_preferred_work_hours: 'Manila dayshift, flexible',\n  minimum_overlap_hours: 3,\n  accept_night_shift: false,\n  candidate_english_level: '8/10',\n  candidate_skills: [\n    'n8n',\n    'OpenAI',\n    'Claude',\n    'Python',\n    'RAG',\n    'Supabase',\n    'AI Chatbot',\n    'Web Development',\n    'Software Engineering',\n    'AI Automation',\n    'MCP',\n    'Notion',\n    'React',\n    'Node.js',\n    'Docker',\n    'Excel',\n    'Vapi',\n    'Eleven Labs',\n    'AI Agent Orchestration',\n    'LLM Integration',\n    'APIs',\n    'SQL',\n    'PostgreSQL',\n    'Webhooks',\n    'JavaScript',\n    'Web Scraping',\n    'Structured Output Parsing',\n    'Context Window Management',\n    'Vector Databases',\n    'Idempotency',\n    'Deduplication'\n  ],\n  candidate_tools: [\n    'n8n',\n    'Claude',\n    'OpenRouter',\n    'GoHighLevel',\n    'Make',\n    'Zapier',\n    'ElevenLabs',\n    'Supabase'\n  ],\n  candidate_projects: [\n    'AI CRM Automation',\n    'Lead Generation Automation',\n    'Voice AI Systems',\n    'Automated Content Generation',\n    'AI Trading Research',\n    'Competitor Intelligence Monitoring'\n  ],\n  candidate_additional_information: 'Experienced in building AI-powered automation systems, integrating APIs and webhooks, troubleshooting complex workflows, and developing reliable automation solutions.',\n\n  // Grading preferences\n  preferred_employment_types: ['Full-time', 'Part-time', 'Contract', 'Freelance'],\n  preferred_locations: ['Remote', 'Worldwide', 'Philippines'],\n  remote_only: true,\n  minimum_salary: 0,\n  salary_currency: 'USD',\n  minimum_match_score: 70,\n  enable_telegram_notifications: true,\n\n  // Safety: the workflow never applies to jobs automatically.\n  enable_application_generation: false\n};\n\nreturn [{ json: profile }];\n"
+      },
+      "id": "409d0829-098a-4ace-a8c7-c3ec2913132a",
+      "name": "Candidate Profile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -176,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds one search per comma-separated keyword in the CONFIG Set node.\nconst config = $('CONFIG - Job Search Filters').first().json || {};\n\nfunction splitList(value) {\n  const parts = Array.isArray(value) ? value : String(value || '').split(',');\n  return parts\n    .map(function (s) { return String(s).trim().replace(/[.;:]+$/, '').trim(); })\n    .filter(function (s) { return s.length > 0; });\n}\n\nconst seen = new Set();\nconst terms = [];\n\nfor (const term of splitList(config.job_keyword)) {\n  const key = term.toLowerCase().replace(/\\s+/g, ' ');\n  if (seen.has(key)) continue;\n  seen.add(key);\n  terms.push(term);\n}\n\nconst executionId = String($execution.id || ('exec_' + Date.now()));\nconst searchDate = new Date().toISOString();\n\nreturn terms.map(function (term, index) {\n  return {\n    json: {\n      execution_id: executionId,\n      search_date: searchDate,\n      keyword: term,\n      search_url: 'https://www.onlinejobs.ph/jobseekers/jobsearch?jobkeyword=' + encodeURIComponent(term),\n      keyword_index: index,\n      total_keywords: terms.length\n    }\n  };\n});\n"
+      },
+      "id": "50852c03-651c-477a-a31d-efc7ec687f6c",
+      "name": "Generate Search Terms",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.search_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 5000
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "id": "7bd0e438-d22a-4055-8e13-e046cd7a8f66",
+      "name": "Fetch Search Results (OnlineJobs)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "position": [
+        272,
+        176
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $('CONFIG - Job Search Filters').first().json || {};\n// 0 = no cap: every unique post inside the date window is processed.\n// Set a positive number only if you want a hard safety limit per run.\nconst maxJobs = 0;\nconst maxAgeDays = Math.max(0, Number(config.date_filter_days) || 0);\nconst searchItems = $('Generate Search Terms').all();\nconst responseItems = $input.all();\n\nfunction collapse(value) {\n  return String(value || '')\n    .replace(/\\r/g, ' ')\n    .replace(/\\n/g, ' ')\n    .replace(/\\t/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction cleanAnchorText(value) {\n  return collapse(String(value || '')\n    .replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, ' ')\n    .replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1'));\n}\n\nfunction normalizeUrl(value) {\n  // The n8n Code node sandbox has no global URL constructor, so parse by hand.\n  const raw = String(value || '').trim();\n  const match = raw.match(/^(?:https?:)?\\/\\/([^/?#\\s]+)([^?#\\s]*)/i);\n  if (!match) return '';\n  const host = match[1].toLowerCase().replace(/:\\d+$/, '');\n  if (!/(^|\\.)onlinejobs\\.ph$/.test(host)) return '';\n  const path = String(match[2] || '').replace(/\\/+$/, '').toLowerCase();\n  if (!/^\\/jobseekers\\/job\\//.test(path)) return '';\n  return 'https://www.onlinejobs.ph' + path;\n}\n\nfunction fnvHash(value) {\n  let h = 2166136261;\n  const s = String(value || '');\n  for (let i = 0; i < s.length; i++) {\n    h = h ^ s.charCodeAt(i);\n    h = Math.imul(h, 16777619) >>> 0;\n  }\n  return ('00000000' + h.toString(16)).slice(-8);\n}\n\n// Search result cards look like:\n// [Title Any _Posted on 2026-11-09 23:43:03_ $200 - $400 teaser text [See More](JOB_URL)](JOB_URL)\nfunction extractSalary(text) {\n  const trimmed = String(text || '').trim();\n  if (/^(tbd|negotiable|open|depends? on experience)\\b/i.test(trimmed)) {\n    return trimmed.match(/^(tbd|negotiable|open|depends? on experience)/i)[0];\n  }\n  const money = trimmed.match(/^((?:USD|PHP|₱|\\$)?\\s?[0-9][0-9,.]*(?:\\s?[-–]\\s?(?:USD|PHP|₱|\\$)?\\s?[0-9][0-9,.]*)?(?:\\s?(?:\\/|per)\\s?(?:hour|hr|month|year|week|day))?)/i);\n  return money ? money[1].trim() : '';\n}\n\nfunction looksBlocked(body) {\n  return /just a moment|checking your browser|enable javascript and cookies|attention required|cf-chl|access denied|request blocked|captcha/i.test(String(body || ''));\n}\n\nfunction isRecent(posted) {\n  if (!maxAgeDays || !posted) return true;\n  // OnlineJobs.ph prints posting dates in Asia/Manila time (UTC+8).\n  const timestamp = Date.parse(String(posted).replace(' ', 'T') + '+08:00');\n  if (!isFinite(timestamp)) return true;\n  return (Date.now() - timestamp) <= maxAgeDays * 86400000;\n}\n\nfunction decodeEntities(value) {\n  return String(value || '')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#0?39;/gi, \"'\")\n    .replace(/&#x27;/gi, \"'\")\n    .replace(/&mdash;/gi, '-')\n    .replace(/&ndash;/gi, '-')\n    .replace(/&#8211;/gi, '-')\n    .replace(/&#8212;/gi, '-')\n    .replace(/&#8217;/gi, \"'\")\n    .replace(/&#8220;|&#8221;/gi, '\"')\n    .replace(/&#8230;/gi, '...');\n}\n\nfunction stripTags(value) {\n  return decodeEntities(String(value || '').replace(/<[^>]*>/g, ' ')).replace(/\\s+/g, ' ').trim();\n}\n\nfunction badgeEmploymentType(value) {\n  const raw = String(value || '').toLowerCase();\n  if (/full[\\s-]?time/.test(raw)) return 'Full-time';\n  if (/part[\\s-]?time/.test(raw)) return 'Part-time';\n  if (/freelance/.test(raw)) return 'Freelance';\n  if (/contract/.test(raw)) return 'Contract';\n  if (/project[\\s-]?based/.test(raw)) return 'Project-based';\n  if (/\\bgig\\b/.test(raw)) return 'Gig';\n  if (/temporary/.test(raw)) return 'Temporary';\n  if (/permanent/.test(raw)) return 'Permanent';\n  return '';\n}\n\n// Parses the server-rendered search page HTML:\n// <a href=\"/jobseekers/job/slug-id\"><div class=\"jobpost-cat-box ...\">\n//   <h4>TITLE <span class=\"badge part-time\">Part Time</span></h4>\n//   <p data-temp=\"2026-11-10 13:13:22\"><em>Posted on ...</em></p>\n//   <dd class=\"col\">$6/hr</dd>\nfunction looksLikeLocation(value) {\n  const s = String(value || '').trim().toLowerCase();\n  if (!s || s.length > 90) return false;\n  return /,\\s*[a-z]{3,}/.test(s) ||\n    /\\b(remote|worldwide|anywhere|philippines|manila|cebu|davao|hybrid|on-?site|work from home|wfh)\\b/.test(s);\n}\n\nfunction looksLikeSchedule(value) {\n  return /\\b(hours?|hrs?|week|weekly|month|monthly|day|days|shift|schedule|per|\\/)\\b/i.test(String(value || '')) ||\n    /[0-9]/.test(String(value || ''));\n}\n\nfunction looksLikePersonName(value) {\n  const parts = String(value || '').trim().split(/\\s+/);\n  if (parts.length < 2 || parts.length > 3) return false;\n  if (!parts.every(function (part) { return /^[A-Z][a-z'.-]+$/.test(part); })) return false;\n  return !/\\b(agency|inc|llc|ltd|corp|company|group|studio|labs?|media|digital|tech|technologies|solutions|services|consulting|partners|systems|software|builders|marketing)\\b/i.test(value);\n}\n\n// The search card often starts with \"Poster · Company · City, Country\".\nfunction parseCardHints(segment) {\n  const logoTag = (segment.match(/<img[^>]*jobpost-cat-box-logo[^>]*>/i) || [])[0] || '';\n  const logoAlt = stripTags((logoTag.match(/alt=[\"']([^\"']*)[\"']/i) || [])[1] || '');\n\n  const descHtml = (segment.match(/<div[^>]*class=[\"'][^\"']*\\bdesc\\b[^\"']*[\"'][^>]*>([\\s\\S]*?)<\\/div>/i) || [])[1] || '';\n  const lines = descHtml\n    .split(/<br\\s*\\/?>/i)\n    .map(function (line) { return stripTags(line); })\n    .filter(function (line) { return line.length > 0; })\n    .slice(0, 4);\n\n  let company = logoAlt;\n  let location = '';\n\n  for (const line of lines) {\n    if (line.indexOf('·') < 0 || line.length > 240) continue;\n    const parts = line.split('·').map(function (part) { return part.trim(); }).filter(Boolean);\n    if (parts.length < 2) continue;\n\n    const remaining = [];\n    for (const part of parts) {\n      const employment = badgeEmploymentType(part);\n      if (employment && part.length <= 40) continue;\n      if (looksLikeLocation(part)) {\n        if (!location) location = part;\n        continue;\n      }\n      if (looksLikeSchedule(part)) continue;\n      remaining.push(part);\n    }\n\n    if (!company && remaining.length >= 2) {\n      const candidate = remaining[remaining.length - 1];\n      if (candidate.length <= 80 && !looksLikePersonName(candidate)) company = candidate;\n    }\n    if (!company && remaining.length === 1) {\n      const candidate = remaining[0];\n      if (candidate.length <= 80 && (!looksLikePersonName(candidate) || badgeEmploymentType(candidate))) company = candidate;\n    }\n    if (company && location) break;\n  }\n\n  return { company: company, location: location };\n}\n\nfunction parseHtmlCards(html) {\n  const cards = [];\n\n  // Each result card is delimited by <!-- Start --> ... <!-- End -->.\n  // Splitting on the markers keeps a card whole even though it contains a\n  // nested \"See More\" anchor to the same job.\n  const chunks = /<!--\\s*Start\\s*-->/i.test(html)\n    ? html.split(/<!--\\s*Start\\s*-->/i).slice(1)\n    : [html];\n\n  for (const chunk of chunks) {\n    const segment = chunk.length > 12000 ? chunk.slice(0, 12000) : chunk;\n    const slugMatch = segment.match(/<a\\s[^>]*href=[\"'](?:https?:\\/\\/(?:www\\.)?onlinejobs\\.ph)?\\/jobseekers\\/job\\/([^\"'?#]+)[\"']/i);\n    if (!slugMatch) continue;\n    const slug = slugMatch[1];\n    const boxIndex = segment.indexOf('jobpost-cat-box');\n    if (boxIndex < 0 || boxIndex > 2500) continue;\n\n    const titleHtml = (segment.match(/<h4[^>]*>([\\s\\S]*?)<\\/h4>/i) || [])[1] || '';\n    const badgeHtml = (segment.match(/<span[^>]*class=[\"'][^\"']*badge[^\"']*[\"'][^>]*>([\\s\\S]*?)<\\/span>/i) || [])[1] || '';\n    const employment = badgeEmploymentType(badgeHtml) || badgeEmploymentType(titleHtml);\n\n    let title = stripTags(titleHtml);\n    if (badgeHtml) {\n      const badgeText = stripTags(badgeHtml);\n      if (badgeText) title = title.replace(new RegExp('\\\\s*' + badgeText.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&') + '\\\\s*$', 'i'), '').trim();\n    }\n    title = title\n      .replace(/\\s+(Any|Full[\\s-]?Time|Part[\\s-]?Time|Gig|Freelance|Contract|Temporary|Permanent)\\s*$/i, '')\n      .replace(/\\s*\\[?\\s*see more\\s*\\]?\\s*$/i, '')\n      .trim();\n\n    const posted = (segment.match(/data-temp=[\"']([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2})[\"']/i) || [])[1] || '';\n\n    let salary = '';\n    const ddPattern = /<dd[^>]*>([\\s\\S]{0,80}?)<\\/dd>/gi;\n    let dd;\n    while ((dd = ddPattern.exec(segment)) !== null) {\n      const text = stripTags(dd[1]);\n      if (!text) continue;\n      if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(text)) continue;\n      if (/^[0-9]{1,3}$/.test(text)) continue;\n      salary = text;\n      break;\n    }\n\n    const jobUrl = 'https://www.onlinejobs.ph/jobseekers/job/' + slug.replace(/\\/+$/, '');\n    const normalized = normalizeUrl(jobUrl);\n    if (!normalized) continue;\n\n    const hints = parseCardHints(segment);\n\n    cards.push({\n      job_url: jobUrl,\n      job_url_normalized: normalized,\n      job_id: 'job_' + fnvHash(normalized),\n      job_title_hint: title,\n      posting_date_hint: posted,\n      salary_hint: salary,\n      employment_type_hint: employment,\n      company_hint: hints.company || '',\n      location_hint: hints.location || '',\n      source: 'OnlineJobs.ph'\n    });\n  }\n\n  return cards;\n}\n\nfunction parseAnchor(anchorText, rawUrl) {\n  const text = cleanAnchorText(anchorText);\n  const url = String(rawUrl || '').trim().replace(/[)\\].,;:!?]+$/g, '');\n  const normalized = normalizeUrl(url);\n  if (!normalized) return null;\n\n  let title = '';\n  let posted = '';\n  let salary = '';\n  let employmentHint = '';\n\n  const postedMatch = text.match(/_Posted on\\s+([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2})_/i);\n  if (postedMatch) {\n    posted = postedMatch[1].replace('T', ' ');\n    title = text.slice(0, postedMatch.index).trim();\n    salary = extractSalary(text.slice(postedMatch.index + postedMatch[0].length));\n\n    const employmentMatch = title.match(/\\s+(Any|Full[\\s-]?Time|Part[\\s-]?Time|Gig|Freelance|Contract|Temporary|Permanent)\\s*$/i);\n    if (employmentMatch) employmentHint = employmentMatch[1];\n  } else {\n    title = text;\n  }\n\n  title = title\n    .replace(/(?:\\s*\\[?\\s*see more\\s*\\]?)+$/i, '')\n    .replace(/\\s+(Any|Full[\\s-]?Time|Part[\\s-]?Time|Gig|Freelance|Contract|Temporary|Permanent)\\s*$/i, '')\n    .replace(/^#+\\s*/, '')\n    .trim();\n\n  if (/^see more$/i.test(title)) title = '';\n  if (/^!\\[/i.test(title)) title = '';\n\n  return {\n    job_url: url,\n    job_url_normalized: normalized,\n    job_id: 'job_' + fnvHash(normalized),\n    job_title_hint: title,\n    posting_date_hint: posted,\n    salary_hint: salary,\n    employment_type_hint: employmentHint,\n    source: 'OnlineJobs.ph'\n  };\n}\n\nfunction mergeHint(target, parsed) {\n  if (!parsed) return;\n  if (!target.job_title_hint && parsed.job_title_hint) target.job_title_hint = parsed.job_title_hint;\n  if (!target.posting_date_hint && parsed.posting_date_hint) target.posting_date_hint = parsed.posting_date_hint;\n  if (!target.salary_hint && parsed.salary_hint) target.salary_hint = parsed.salary_hint;\n  if (!target.employment_type_hint && parsed.employment_type_hint) target.employment_type_hint = parsed.employment_type_hint;\n  if (!target.company_hint && parsed.company_hint) target.company_hint = parsed.company_hint;\n  if (!target.location_hint && parsed.location_hint) target.location_hint = parsed.location_hint;\n}\n\nconst cardPattern = /\\[([\\s\\S]*?)\\[See More\\]\\((https?:\\/\\/(?:www\\.)?onlinejobs\\.ph\\/jobseekers\\/job\\/[^)\\s]+)\\)\\]\\((https?:\\/\\/(?:www\\.)?onlinejobs\\.ph\\/[^)\\s]+)\\)/gi;\nconst anchorPattern = /\\[([^\\]]+)\\]\\((https?:\\/\\/(?:www\\.)?onlinejobs\\.ph\\/jobseekers\\/job\\/[^\\s)]+)\\)/gi;\nconst urlPattern = /https?:\\/\\/(?:www\\.)?onlinejobs\\.ph\\/jobseekers\\/job\\/[^\\s\\]\\[()<>\"']+/gi;\n\nconst logs = [];\nconst seen = new Set();\nlet acceptedTotal = 0;\n\nfor (let i = 0; i < responseItems.length; i++) {\n  const meta = (searchItems[i] && searchItems[i].json) || {};\n  const response = responseItems[i].json || {};\n  const statusCode = Number(response.statusCode) || 0;\n  let searchStatus = 'success';\n  let errorDetails = '';\n\n  if (response.error) {\n    searchStatus = 'failed';\n    errorDetails = typeof response.error === 'string'\n      ? response.error\n      : (response.error.message || JSON.stringify(response.error));\n  } else if (statusCode === 429) {\n    searchStatus = 'failed';\n    errorDetails = 'HTTP 429 Too Many Requests';\n  } else if (statusCode === 403) {\n    searchStatus = 'failed';\n    errorDetails = 'HTTP 403 Forbidden';\n  } else if (statusCode >= 400) {\n    searchStatus = 'failed';\n    errorDetails = 'HTTP ' + statusCode;\n  }\n\n  const body = String(response.body || response.data || response.content || response.text || '');\n  if (searchStatus === 'success' && !body.trim()) {\n    searchStatus = 'failed';\n    errorDetails = 'Empty response from OnlineJobs.ph';\n  }\n\n  const foundByUrl = new Map();\n\n  if (searchStatus === 'success') {\n    // 0. Server-rendered HTML cards (direct OnlineJobs.ph fetch).\n    if (/<a\\s[^>]*href=/i.test(body)) {\n      for (const parsed of parseHtmlCards(body)) {\n        const existing = foundByUrl.get(parsed.job_url_normalized);\n        if (existing) mergeHint(existing, parsed);\n        else foundByUrl.set(parsed.job_url_normalized, parsed);\n      }\n    }\n\n    // 1. Rich result cards (title, posting date and salary hints).\n    cardPattern.lastIndex = 0;\n    let card;\n    while ((card = cardPattern.exec(body)) !== null) {\n      const parsed = parseAnchor(card[1], card[2]);\n      if (!parsed) continue;\n      const existing = foundByUrl.get(parsed.job_url_normalized);\n      if (existing) mergeHint(existing, parsed);\n      else foundByUrl.set(parsed.job_url_normalized, parsed);\n    }\n\n    // 2. Plain markdown links.\n    anchorPattern.lastIndex = 0;\n    let match;\n    while ((match = anchorPattern.exec(body)) !== null) {\n      const parsed = parseAnchor(match[1], match[2]);\n      if (!parsed) continue;\n      const existing = foundByUrl.get(parsed.job_url_normalized);\n      if (existing) mergeHint(existing, parsed);\n      else foundByUrl.set(parsed.job_url_normalized, parsed);\n    }\n\n    // 3. Bare URLs that are not wrapped in markdown.\n    const rawUrls = body.match(urlPattern) || [];\n    for (const rawUrl of rawUrls) {\n      const parsed = parseAnchor('', rawUrl);\n      if (!parsed) continue;\n      if (!foundByUrl.has(parsed.job_url_normalized)) foundByUrl.set(parsed.job_url_normalized, parsed);\n    }\n  }\n\n  const candidates = Array.from(foundByUrl.values());\n  const accepted = [];\n  let filteredOld = 0;\n\n  if (searchStatus === 'success') {\n    for (const candidate of candidates) {\n      if (maxJobs > 0 && acceptedTotal >= maxJobs) break;\n      if (!isRecent(candidate.posting_date_hint)) {\n        filteredOld++;\n        continue;\n      }\n      if (seen.has(candidate.job_url_normalized)) continue;\n\n      seen.add(candidate.job_url_normalized);\n      accepted.push({\n        job_url: candidate.job_url,\n        job_url_normalized: candidate.job_url_normalized,\n        job_id: candidate.job_id,\n        matched_keyword: meta.keyword || '',\n        job_title_hint: candidate.job_title_hint || '',\n        posting_date_hint: candidate.posting_date_hint || '',\n        salary_hint: candidate.salary_hint || '',\n        employment_type_hint: candidate.employment_type_hint || '',\n        company_hint: candidate.company_hint || '',\n        location_hint: candidate.location_hint || '',\n        source: 'OnlineJobs.ph',\n        search_url: meta.search_url || '',\n        search_date: meta.search_date || new Date().toISOString(),\n        execution_id: meta.execution_id || String($execution.id || '')\n      });\n      acceptedTotal++;\n    }\n  }\n\n  if (searchStatus === 'success') {\n    if (candidates.length === 0) {\n      const preview = collapse(body).slice(0, 140);\n      const statusNote = statusCode ? 'HTTP ' + statusCode : 'no status code';\n      if (looksBlocked(body)) {\n        searchStatus = 'failed';\n        errorDetails = 'OnlineJobs.ph returned a bot-check page instead of results. Starts: \"' + preview + '\"';\n      } else {\n        searchStatus = 'no_results';\n        // Keep a short fingerprint of the response so a zero-result run is\n        // debuggable from Search Logs alone (block page, empty page, wrong URL).\n        errorDetails = 'No job links found (' + statusNote + ', ' + body.length + ' chars). Starts: \"' + preview + '\"';\n      }\n    } else if (accepted.length === 0) {\n      if (filteredOld > 0 && filteredOld === candidates.length && maxAgeDays > 0) {\n        searchStatus = 'no_recent_jobs';\n        errorDetails = 'All ' + filteredOld + ' results were posted outside the last ' + maxAgeDays + '-day window';\n      } else {\n        searchStatus = 'no_new_jobs';\n        if (maxJobs > 0 && acceptedTotal >= maxJobs) {\n          errorDetails = 'maximum jobs per run (' + maxJobs + ') reached before this search';\n        } else if (candidates.length > 0) {\n          errorDetails = 'All ' + candidates.length + ' results were already captured by earlier keywords';\n        }\n      }\n    }\n  }\n\n  logs.push({\n    json: {\n      execution_id: meta.execution_id || String($execution.id || ''),\n      search_date: meta.search_date || new Date().toISOString(),\n      keyword: meta.keyword || '',\n      search_url: meta.search_url || '',\n      jobs_found: candidates.length,\n      jobs_processed: accepted.length,\n      search_status: searchStatus,\n      error_details: errorDetails,\n      job_urls: accepted\n    }\n  });\n}\n\nreturn logs;\n"
+      },
+      "id": "5a7ec762-9095-4492-890f-0b5b78ae8339",
+      "name": "Extract Search Results & Build Logs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA",
+          "cachedResultName": "n8n Workflow",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Search Logs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "search_date",
+              "displayName": "search_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "keyword",
+              "displayName": "keyword",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "search_url",
+              "displayName": "search_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "jobs_found",
+              "displayName": "jobs_found",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "jobs_processed",
+              "displayName": "jobs_processed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "search_status",
+              "displayName": "search_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_details",
+              "displayName": "error_details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "515e5c4b-5c31-4e8a-b0ac-ea4f56930aea",
+      "name": "Log Search to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "position": [
+        720,
+        176
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "StcO8RIN8uUfbKLs",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deduplicates the complete job queue by normalized OnlineJobs.ph URL /\n// deterministic job_id. Keep the cap in sync with\n// \"Extract Search Results & Build Logs\" (0 = process every unique post).\nconst maxJobs = 0;\nconst logItems = $('Extract Search Results & Build Logs').all();\nconst seen = new Set();\nconst jobs = [];\n\nfunction fnvHash(value) {\n  let h = 2166136261;\n  const s = String(value || '');\n  for (let i = 0; i < s.length; i++) {\n    h = h ^ s.charCodeAt(i);\n    h = Math.imul(h, 16777619) >>> 0;\n  }\n  return ('00000000' + h.toString(16)).slice(-8);\n}\n\nfor (const item of logItems) {\n  const log = item.json || {};\n  const urls = Array.isArray(log.job_urls) ? log.job_urls : [];\n\n  for (const job of urls) {\n    if (maxJobs > 0 && jobs.length >= maxJobs) break;\n\n    const jobUrl = String(job.job_url || '').trim();\n    const normalized = String(job.job_url_normalized || '').trim().toLowerCase();\n    const key = normalized || jobUrl.toLowerCase();\n    if (!key || seen.has(key)) continue;\n\n    seen.add(key);\n    const jobId = String(job.job_id || ('job_' + fnvHash(normalized || jobUrl)));\n\n    jobs.push({\n      json: {\n        job_id: jobId,\n        job_url: jobUrl,\n        job_url_normalized: normalized,\n        matched_keyword: String(job.matched_keyword || ''),\n        job_title_hint: String(job.job_title_hint || ''),\n        posting_date_hint: String(job.posting_date_hint || ''),\n        salary_hint: String(job.salary_hint || ''),\n        employment_type_hint: String(job.employment_type_hint || ''),\n        company_hint: String(job.company_hint || ''),\n        location_hint: String(job.location_hint || ''),\n        source: 'OnlineJobs.ph',\n        search_url: String(job.search_url || ''),\n        search_date: String(job.search_date || ''),\n        execution_id: String(job.execution_id || '')\n      }\n    });\n  }\n\n  if (maxJobs > 0 && jobs.length >= maxJobs) break;\n}\n\nreturn jobs;\n"
+      },
+      "id": "f7efa6c7-3611-48b5-8014-b7cfa8e4eef7",
+      "name": "Ensure Job Deduplication",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "alwaysOutputData": true,
+      "position": [
+        944,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "jobs-found-check",
+              "leftValue": "={{ $json.job_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "000976ee-2786-4317-aaa3-55feb0b47f36",
+      "name": "Any Jobs Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        288,
+        32
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "0c83e0a4-cdb4-4ba8-b792-59754ca71701",
+      "name": "No New Jobs This Run",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        672,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "rowNotExists",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PMajfp7DYCXRM7YO"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "job_id",
+              "keyValue": "={{ $json.job_id }}"
+            }
+          ]
+        }
+      },
+      "id": "09b6f8b7-bfd5-4cf3-aff8-c54cbcd74ecd",
+      "name": "Skip Already Processed Jobs",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        576,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.job_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 2000
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "id": "a7b94ff4-51db-4655-b935-0436e2b05f12",
+      "name": "Fetch Job Page (OnlineJobs)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "position": [
+        800,
+        80
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $('CONFIG - Job Search Filters').first().json || {};\nconst country = String(config.country || '').trim();\nconst countryActive = country.length > 0 && !/^(any|all|worldwide|global|remote)$/i.test(country);\nconst metaItems = $('Skip Already Processed Jobs').all();\nconst responseItems = $input.all();\nconst discoveredAt = new Date().toISOString();\n\nfunction collapse(value) {\n  return String(value || '')\n    .replace(/\\r/g, '\\n')\n    .replace(/\\t/g, ' ')\n    .replace(/[ \\u00a0]+/g, ' ')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction stripHtml(value) {\n  return collapse(String(value || '')\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<[^>]*>/g, ' ')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#39;/gi, \"'\"));\n}\n\nfunction decodeEntities(value) {\n  return String(value || '')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#0?39;/gi, \"'\")\n    .replace(/&#x27;/gi, \"'\")\n    .replace(/&mdash;|&#8212;/gi, '-')\n    .replace(/&ndash;|&#8211;/gi, '-')\n    .replace(/&#8217;/gi, \"'\")\n    .replace(/&#8230;/gi, '...');\n}\n\n// Raw HTML from OnlineJobs.ph keeps structure in <br> / block tags.\nfunction htmlToText(value) {\n  return decodeEntities(\n    String(value || '')\n      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n      .replace(/<br\\s*\\/?>/gi, '\\n')\n      .replace(/<\\/(p|div|h[1-6]|li|tr|dd|dt|section|article|header|footer|ul|ol|blockquote)>/gi, '\\n')\n      .replace(/<li[^>]*>/gi, '- ')\n      .replace(/<[^>]+>/g, ' ')\n  )\n    .replace(/\\r/g, '\\n')\n    .replace(/[ \\t\\u00a0]+/g, ' ')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n}\n\nfunction htmlExtract(html, pattern) {\n  const match = String(html).match(pattern);\n  return match && match[1] ? match[1] : '';\n}\n\nfunction htmlField(html, label) {\n  const pattern = new RegExp(label + '[\\\\s\\\\S]{0,220}?<p[^>]*>([\\\\s\\\\S]*?)<\\\\/p>', 'i');\n  return collapse(decodeEntities(htmlExtract(html, pattern).replace(/<[^>]*>/g, ' ')));\n}\n\nconst COMPANY_NOUNS = /\\b(agenc(?:y|ies)|company|firm|startup|start-up|business|brand|studio|consultancy|consulting|platform|software|provider|group|corporation|corp|inc|llc|ltd|limited|saas|shop|store|services?|marketing|e-?commerce|media|technolog(?:y|ies)|solutions|systems|labs?|ventures|partners|collective)\\b/i;\nconst PERSON_NAME = /^[A-Z][a-z'.-]+(?:\\s+[A-Z][a-z'.-]+){1,2}$/;\nconst STOP_START = /^(?:the|this|that|it|there|we|us|our|you|your|i|me|my|if|when|as|in|on|for|to|with|a|an|and|but|so|they|them|their|he|she|these|those|what|who|all|any|each|every|no|not)\\b/i;\n\nfunction cleanCompany(value) {\n  return collapse(String(value || '')\n    .replace(/^[\\s\"'“”(\\[]+/, '')\n    .replace(/[\\s\"'””).,;:!\\]]+$/, '')\n    .replace(/\\s+/g, ' '))\n    .slice(0, 80);\n}\n\n// A single capitalized dictionary-style word that also appears in lowercase in\n// the same post is a common noun (\"Telecommunications is ...\"), not a brand.\nfunction isCommonNounLabel(candidate, sourceText) {\n  if (!/^[A-Z][a-z]{3,}$/.test(String(candidate || ''))) return false;\n  const source = String(sourceText || '');\n  if (!source) return false;\n  return new RegExp('\\\\b' + candidate.toLowerCase() + '\\\\b').test(source);\n}\n\nfunction companyCandidate(value, context, sourceText) {\n  const candidate = cleanCompany(value);\n  if (!candidate) return '';\n  if (candidate.length < 2 || candidate.length > 60) return '';\n  if (/[0-9@#$%^*_={}\\[\\]]/.test(candidate)) return '';\n  if (STOP_START.test(candidate)) return '';\n  if (PERSON_NAME.test(candidate)) return '';\n  if (isCommonNounLabel(candidate, sourceText)) return '';\n  const words = candidate.split(/\\s+/);\n  if (words.length > 6) return '';\n  const hasCompanyNoun = COMPANY_NOUNS.test(candidate);\n  const contextHasNoun = COMPANY_NOUNS.test(String(context || ''));\n  if (!hasCompanyNoun && !contextHasNoun) return '';\n  return candidate;\n}\n\n// Deterministic company detection from the post text. OnlineJobs.ph only shows\n// the employer name to logged-in users, so most public pages only mention it in\n// the body (\"Acme Digital is a ... agency\", \"At Acme, we ...\").\nconst PROPER_NAME = /^[A-Z0-9][\\w&'’.+-]*(?:\\s+[A-Z0-9][\\w&'’.+-]*){0,4}$/;\nconst NOT_A_COMPANY = /\\b(looking|hiring|seeking|offering|growing|building|scaling|expanding|remote|global|based|team|role|position|job|company|business|startup|start-up|agency|firm|platform)\\b/i;\n\nfunction properCompanyName(value, sourceText) {\n  const candidate = cleanCompany(value);\n  if (!candidate || !PROPER_NAME.test(candidate)) return '';\n  if (STOP_START.test(candidate)) return '';\n  if (NOT_A_COMPANY.test(candidate)) return '';\n  if (isCommonNounLabel(candidate, sourceText)) return '';\n  return candidate;\n}\n\nfunction guessCompany(text) {\n  const source = String(text || '');\n  const lines = source\n    .split('\\n')\n    .map(function (line) { return line.trim(); })\n    .filter(function (line) { return line.length > 0 && line.length < 400; })\n    .slice(0, 40);\n\n  for (const line of lines) {\n    let match = line.match(/^([^.!?]{2,60}?)\\s+is\\s+(?:a|an|the)\\s+(.{0,180})$/i);\n    if (match) {\n      // Only the predicate's opening words describe the entity. A company noun\n      // appearing later in the sentence (\"... part of this position ... platform\")\n      // belongs to another thought and must not validate the subject.\n      const candidate = companyCandidate(match[1], match[2].slice(0, 60), source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^At\\s+([^,.!?]{2,50})\\s*,\\s*(?:we|our|you|the team)\\b/i);\n    if (match) {\n      const candidate = companyCandidate(match[1], line, source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^We(?:'re| are)\\s+([^,.!?]{2,50}?)\\s*(?:,\\s*(?:a|an|the)\\s*(.{0,140})|\\.|$)/i);\n    if (match) {\n      const candidate = companyCandidate(match[1], match[2] || '', source) || properCompanyName(match[1], source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^Welcome to\\s+([^,.!?]{2,50})/i);\n    if (match) {\n      const candidate = companyCandidate(match[1], line, source) || properCompanyName(match[1], source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^About\\s+([^,.!?]{2,50})\\s*$/i);\n    if (match) {\n      const candidate = properCompanyName(match[1], source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^Join\\s+([^,.!?]{2,50})(?:\\s+(?:and|to)\\b|\\s*$)/i);\n    if (match) {\n      const candidate = companyCandidate(match[1], line, source) || properCompanyName(match[1], source);\n      if (candidate) return candidate;\n    }\n\n    match = line.match(/^([^.!?]{2,60}?)\\s+[—–-]\\s+(?:a|an|the)\\s+(.{0,140})$/i);\n    if (match) {\n      const candidate = companyCandidate(match[1], match[2].slice(0, 60), source);\n      if (candidate) return candidate;\n    }\n  }\n\n  return '';\n}\n\nfunction normalizeDateField(value) {\n  const raw = String(value || '').trim();\n  if (!raw) return '';\n  const timestamp = Date.parse(raw);\n  if (!isFinite(timestamp)) return raw;\n  return new Date(timestamp).toISOString().split('T')[0];\n}\n\nfunction firstLine(text, patterns) {\n  for (const pattern of patterns) {\n    const match = text.match(pattern);\n    if (match && match[1]) return collapse(match[1]);\n  }\n  return '';\n}\n\nfunction labeled(text, labels) {\n  const pattern = new RegExp('^(?:' + labels.join('|') + ')\\\\s*[:\\\\-]\\\\s*(.+)$', 'im');\n  const match = text.match(pattern);\n  return match && match[1] ? collapse(match[1]) : '';\n}\n\nfunction looksLikeLocation(value) {\n  const s = String(value || '').toLowerCase();\n  return /,\\s*[a-z]{3,}/.test(s) ||\n    /\\b(remote|worldwide|anywhere|philippines|manila|cebu|davao|hybrid|on-?site)\\b/.test(s);\n}\n\nfunction section(text, startPatterns, endPatterns) {\n  const lines = text.split('\\n');\n  let start = -1;\n\n  for (let i = 0; i < lines.length; i++) {\n    const line = lines[i].trim();\n    if (startPatterns.some(function (p) { return p.test(line); })) {\n      start = i + 1;\n      break;\n    }\n  }\n\n  if (start === -1) return '';\n\n  let end = lines.length;\n  for (let i = start; i < lines.length; i++) {\n    const line = lines[i].trim();\n    if (endPatterns.some(function (p) { return p.test(line); })) {\n      end = i;\n      break;\n    }\n  }\n\n  return collapse(lines.slice(start, end).join(' ')).slice(0, 2500);\n}\n\nfunction fnvHash(value) {\n  let h = 2166136261;\n  const s = String(value || '');\n  for (let i = 0; i < s.length; i++) {\n    h = h ^ s.charCodeAt(i);\n    h = Math.imul(h, 16777619) >>> 0;\n  }\n  return ('00000000' + h.toString(16)).slice(-8);\n}\n\nconst results = [];\n\nfor (let i = 0; i < responseItems.length; i++) {\n  const meta = (metaItems[i] && metaItems[i].json) || {};\n  const response = responseItems[i].json || {};\n  const statusCode = Number(response.statusCode) || 0;\n  let error = '';\n\n  if (response.error) {\n    error = typeof response.error === 'string'\n      ? response.error\n      : (response.error.message || JSON.stringify(response.error));\n  } else if (statusCode === 429) {\n    error = 'HTTP 429 Too Many Requests';\n  } else if (statusCode === 403) {\n    error = 'HTTP 403 Forbidden';\n  } else if (statusCode >= 400) {\n    error = 'HTTP ' + statusCode;\n  }\n\n  const rawContent = String(response.body || response.data || response.content || response.text || '');\n  const isHtml = /<(?:!doctype|html|body|div|p|h1)\\b/i.test(rawContent);\n  let content = '';\n  let htmlInfo = null;\n\n  if (isHtml) {\n    const titleHtml = htmlExtract(rawContent, /<h1[^>]*class=[\"'][^\"']*job__title[^\"']*[\"'][^>]*>([\\s\\S]*?)<\\/h1>/i) ||\n      htmlExtract(rawContent, /<h1[^>]*>([\\s\\S]*?)<\\/h1>/i);\n    const titleTag = htmlExtract(rawContent, /<title>([\\s\\S]*?)<\\/title>/i);\n    const descriptionHtml = htmlExtract(rawContent, /<p[^>]*id=[\"']job-description[\"'][^>]*>([\\s\\S]*?)<\\/p>/i);\n    const workType = htmlField(rawContent, 'TYPE OF WORK');\n    const salaryField = htmlField(rawContent, 'WAGE / SALARY');\n    const dateField = htmlField(rawContent, 'DATE UPDATED');\n\n    let htmlTitle = collapse(decodeEntities(titleHtml.replace(/<[^>]*>/g, ' ')));\n    if (!htmlTitle) {\n      htmlTitle = collapse(decodeEntities(titleTag.replace(/<[^>]*>/g, ' ')))\n        .replace(/\\s*[-|]\\s*OnlineJobs\\.ph\\s*$/i, '')\n        .replace(/\\s+[0-9]{5,}\\s*$/, '')\n        .trim();\n    }\n\n    const descText = descriptionHtml ? htmlToText(descriptionHtml) : htmlToText(rawContent);\n    content = [\n      htmlTitle,\n      workType ? 'TYPE OF WORK: ' + workType : '',\n      salaryField ? 'WAGE / SALARY: ' + salaryField : '',\n      dateField ? 'DATE UPDATED: ' + dateField : '',\n      '',\n      descText\n    ].filter(function (line) { return line !== ''; }).join('\\n');\n\n    htmlInfo = {\n      title: htmlTitle,\n      workType: workType,\n      salary: salaryField,\n      date: dateField,\n      description: htmlToText(descText)\n    };\n  } else {\n    content = stripHtml(rawContent);\n  }\n\n  if (!error && !content.trim()) error = 'Empty job page response';\n\n  const jobUrl = String(meta.job_url || '').trim();\n  const normalizedUrl = String(meta.job_url_normalized || '').trim();\n  const jobId = String(meta.job_id || ('job_' + fnvHash(normalizedUrl || jobUrl)));\n\n  if (error) {\n    results.push({\n      json: {\n        job_id: jobId,\n        job_url: jobUrl,\n        job_url_normalized: normalizedUrl,\n        matched_keyword: String(meta.matched_keyword || ''),\n        source: 'OnlineJobs.ph',\n        job_title: '',\n        company: '',\n        location: '',\n        employment_type: '',\n        salary: '',\n        description: '',\n        requirements: '',\n        responsibilities: '',\n        posting_date: String(meta.posting_date_hint || ''),\n        date_discovered: discoveredAt,\n        risk_level: 'MEDIUM',\n        risk_notes: 'Scrape failed: ' + error,\n        processing_status: 'scrape_failed',\n        scrape_ok: false,\n        is_valid: false,\n        error_details: error\n      }\n    });\n    continue;\n  }\n\n  let body = content;\n  let header = '';\n  const markdownIndex = content.indexOf('Markdown Content:');\n  if (markdownIndex >= 0) {\n    header = content.slice(0, markdownIndex);\n    body = content.slice(markdownIndex + 'Markdown Content:'.length).trim();\n  }\n\n  let title = '';\n  if (!htmlInfo) {\n    title = firstLine(body, [\n      /^Job title\\s*:\\s*(.+)$/im,\n      /^Position\\s*:\\s*(.+)$/im,\n      /^Role\\s*:\\s*(.+)$/im\n    ]);\n\n    if (!title) {\n      title = firstLine(header, [/^Title\\s*:\\s*(.+)$/im]);\n      title = title\n        .replace(/\\s*[-|]\\s*OnlineJobs\\.ph\\s*$/i, '')\n        .replace(/\\s+[0-9]{5,}\\s*$/, '')\n        .trim();\n    }\n  }\n  if (htmlInfo && htmlInfo.title) title = htmlInfo.title;\n  if (!title && meta.job_title_hint) title = String(meta.job_title_hint);\n\n  // The search-card logo alt is the employer's display name when public.\n  let company = String(meta.company_hint || '') || labeled(body, ['company', 'employer', 'hiring company']);\n  let location = labeled(body, ['location', 'job location', 'based in', 'located in']);\n\n  const lines = body.split('\\n')\n    .map(function (line) { return line.trim(); })\n    .filter(function (line) { return line.length > 0; });\n\n  function normalizeEmploymentType(value) {\n    const raw = String(value || '').toLowerCase();\n    if (/full[\\s-]?time/.test(raw)) return 'Full-time';\n    if (/part[\\s-]?time/.test(raw)) return 'Part-time';\n    if (/freelance/.test(raw)) return 'Freelance';\n    if (/contract/.test(raw)) return 'Contract';\n    if (/project[\\s-]?based/.test(raw)) return 'Project-based';\n    if (/\\bgig\\b/.test(raw)) return 'Gig';\n    if (/temporary/.test(raw)) return 'Temporary';\n    if (/permanent/.test(raw)) return 'Permanent';\n    return '';\n  }\n\n  function looksLikeCompany(value) {\n    const s = String(value || '').trim();\n    if (s.length < 2 || s.length > 80) return false;\n    if (/[0-9]/.test(s)) return false;\n    if (/[,;:]$/.test(s)) return false;\n    if (STOP_START.test(s)) return false;\n    if (/\\b(hours?|weeks?|months?|per|salary|apply|job|role|position|remote|hybrid|on-?site|full[\\s-]?time|part[\\s-]?time)\\b/i.test(s)) return false;\n    // A poster byline (\"Mario Moosbauer · Munich, Germany\") is a person, not an\n    // employer. Only accept a person-shaped name when it carries a company word.\n    if (PERSON_NAME.test(s) && !COMPANY_NOUNS.test(s)) return false;\n    return true;\n  }\n\n  let lineEmployment = '';\n\n  // OnlineJobs.ph renders meta lines like:\n  //   \"Remote · Part-Time · 20 hours per week\"\n  //   \"Poster · Company · City, Country\"\n  // Split each line, remove location / employment tokens, and only accept the\n  // remaining part as the company when it looks like an employer name.\n  if (!company || !location || !lineEmployment) {\n    for (const line of lines.slice(0, 25)) {\n      if (line.indexOf('·') < 0 || line.length > 240) continue;\n\n      const parts = line.split('·')\n        .map(function (part) { return part.trim(); })\n        .filter(function (part) { return part.length > 0; });\n      if (parts.length < 2) continue;\n\n      let lineLocation = '';\n      let lineEmploymentType = '';\n      const remaining = [];\n\n      for (const part of parts) {\n        const employment = normalizeEmploymentType(part);\n        if (employment && part.length <= 40) {\n          if (!lineEmploymentType) lineEmploymentType = employment;\n          continue;\n        }\n        if (!lineLocation && part.length <= 90 && looksLikeLocation(part)) {\n          lineLocation = part;\n          continue;\n        }\n        remaining.push(part);\n      }\n\n      if (remaining.length === 0) continue;\n\n      const companyCandidate = remaining[remaining.length - 1];\n      if (!company && looksLikeCompany(companyCandidate)) company = companyCandidate;\n      if (!location && lineLocation) location = lineLocation;\n      if (!lineEmployment && lineEmploymentType) lineEmployment = lineEmploymentType;\n\n      if (company && location && lineEmployment) break;\n    }\n  }\n\n  if (!company) {\n    for (const line of lines) {\n      if (/·\\s*$/.test(line) && line.length <= 100) {\n        company = line.replace(/·\\s*$/, '').trim();\n        break;\n      }\n    }\n  }\n\n  if (!location && (/^\\s*remote\\b/i.test(body) || /\\b(work from home|work remotely|fully remote|remote work|wfh)\\b/i.test(body))) {\n    if (!/\\b(no remote|not remote|on-?site only|office-based only)\\b/i.test(body)) location = 'Remote';\n  }\n\n  let employmentType = lineEmployment;\n  if (!employmentType && htmlInfo && htmlInfo.workType && !/^any$/i.test(htmlInfo.workType)) {\n    employmentType = normalizeEmploymentType(htmlInfo.workType);\n  }\n  if (!employmentType) {\n    const employmentMatch = body.match(/\\b(full[\\s-]?time|part[\\s-]?time|freelance|contract(?:or)?|gig|temporary|permanent|project[\\s-]based)\\b/i);\n    if (employmentMatch) employmentType = normalizeEmploymentType(employmentMatch[1]);\n  }\n\n  let salary = htmlInfo && htmlInfo.salary ? collapse(htmlInfo.salary) : '';\n  if (salary && !/(?:[$₱]|USD|PHP|\\/|per\\b|hour|hr|month|year|week|day|tbd|negotiable|open)/i.test(salary) && /[0-9]/.test(salary)) {\n    salary = ''; // bare number: prefer a richer amount from the description\n  }\n  if (!salary) salary = labeled(body, ['salary', 'budget', 'pay', 'rate', 'compensation']);\n  if (!salary) {\n    const salaryMatch = body.match(/(?:USD|PHP|₱|\\$)\\s?[0-9][0-9,.]*(?:\\s?[-–]\\s?(?:USD|PHP|₱|\\$)?\\s?[0-9][0-9,.]*)?(?:\\s?(?:\\/|per)\\s?(?:hour|hr|month|year|week|day))?/i);\n    if (salaryMatch) salary = collapse(salaryMatch[0]);\n  }\n  if (!salary) {\n    const numberFirst = body.match(/[0-9][0-9,.]*\\s?(?:PHP|USD)\\b(?:\\s?(?:\\/|per)\\s?(?:hour|hr|month|year|week|day))?/i);\n    if (numberFirst) salary = collapse(numberFirst[0]);\n  }\n  if (!salary) salary = String(meta.salary_hint || '');\n\n  let postingDate = firstLine(body, [\n    /^Posted(?: on)?\\s*:\\s*(.+)$/im,\n    /^Posting date\\s*:\\s*(.+)$/im,\n    /^Date posted\\s*:\\s*(.+)$/im\n  ]);\n  let dateUpdated = htmlInfo && htmlInfo.date ? normalizeDateField(htmlInfo.date) : '';\n  if (htmlInfo) {\n    postingDate = String(meta.posting_date_hint || htmlInfo.date || postingDate || '');\n  }\n  if (!postingDate) postingDate = String(meta.posting_date_hint || '');\n\n  const responsibilities = section(\n    body,\n    [/^(what you.?ll do|what you will do|responsibilities|key responsibilities|duties|your job|the role)\\b/i],\n    [/^(you must have|must[- ]haves?|requirements|qualifications|benefits|about (us|the company)|how to apply|to apply|important terms|position details|nice to have|this role is not for you)\\b/i]\n  );\n\n  const requirements = section(\n    body,\n    [/^(you must have|must[- ]haves?|requirements?|qualifications?|what you.?ll need|what we require|what we.?re looking for|who you are|required skills)\\b/i],\n    [/^(responsibilities|what you.?ll do|benefits|about (us|the company)|how to apply|to apply|important terms|position details|nice to have|this role is not for you)\\b/i]\n  );\n\n  const description = (htmlInfo && htmlInfo.description ? htmlInfo.description : body).slice(0, 8000);\n\n  if (!company) company = String(meta.company_hint || '');\n  if (!company) {\n    const signature = lines.slice(-14).reverse().find(function (line) {\n      return /·\\s*$/.test(line) && line.length <= 80;\n    });\n    if (signature) {\n      const candidate = cleanCompany(signature.replace(/·\\s*$/, ''));\n      if (candidate && !PERSON_NAME.test(candidate)) company = candidate;\n    }\n  }\n  if (!company) company = guessCompany(description);\n  if (!company) company = guessCompany(body);\n\n  if (!location) location = String(meta.location_hint || '');\n\n  const scheduleText = collapse(description\n    .split('\\n')\n    .filter(function (line) {\n      return /\\b(time ?zone|timezone|overlap|shift|hours? per week|working hours|business hours|est|edt|pst|pdt|cst|cdt|mst|gmt|utc|bst|cet|cest|aest|aedt|pht|sgt|hkt|jst|async|asynchronous|flexible hours|schedule)\\b/i.test(line);\n    })\n    .slice(0, 4)\n    .join(' ')).slice(0, 400);\n\n  let countryMatch = true;\n  let countryNote = '';\n  if (countryActive && location) {\n    const locationLc = String(location).toLowerCase();\n    const summary = String(location + ' ' + body.split('\\n').slice(0, 12).join(' ')).toLowerCase();\n    const mentionsTarget = locationLc.indexOf(country.toLowerCase()) >= 0;\n    const mentionsRemote = /\\b(remote|worldwide|anywhere|global|work from home|wfh)\\b/.test(summary);\n\n    if (!mentionsTarget && !mentionsRemote) {\n      countryMatch = false;\n      countryNote = 'Location \"' + location + '\" does not match ' + country;\n    }\n  }\n\n  const parseOk = Boolean(title && jobUrl);\n  const isValid = parseOk && countryMatch;\n  let processingStatus = 'scraped';\n  let errorDetails = '';\n  if (!parseOk) {\n    processingStatus = 'parse_incomplete';\n    errorDetails = 'Missing job_title or job_url';\n  } else if (!countryMatch) {\n    processingStatus = 'filtered_country';\n    errorDetails = countryNote;\n  }\n  const riskNotes = countryMatch ? '' : 'Country filter: ' + countryNote;\n\n  results.push({\n    json: {\n      job_id: jobId,\n      job_url: jobUrl,\n      job_url_normalized: normalizedUrl,\n      matched_keyword: String(meta.matched_keyword || ''),\n      source: 'OnlineJobs.ph',\n      job_title: title,\n      company: company,\n      location: location,\n      employment_type: employmentType,\n      salary: salary,\n      description: description,\n      requirements: requirements,\n      responsibilities: responsibilities,\n      posting_date: postingDate,\n      date_updated: dateUpdated,\n      schedule_text: scheduleText,\n      date_discovered: discoveredAt,\n      country_match: countryMatch,\n      risk_level: '',\n      risk_notes: riskNotes,\n      processing_status: processingStatus,\n      scrape_ok: true,\n      is_valid: isValid,\n      error_details: errorDetails\n    }\n  });\n}\n\nreturn results;\n"
+      },
+      "id": "46c306da-2d15-424d-816a-93e7458a9548",
+      "name": "Parse Job Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "valid-job-check",
+              "leftValue": "={{ $json.is_valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1eefc34e-4f61-4696-a851-e655cf2c876d",
+      "name": "Is Valid Job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic scoring. No LLM, no AI agent, no generated application messages.\n// Candidate details and grading thresholds come from the \"Candidate Profile\" Code node.\nconst config = $('Candidate Profile').first().json || {};\nconst minScore = Number(config.minimum_match_score) || 70;\nconst telegramEnabled = config.enable_telegram_notifications === true || config.enable_telegram_notifications === 'true';\nconst jobs = $input.all();\n\nfunction clamp(value) {\n  return Math.max(0, Math.min(100, Math.round(Number(value) || 0)));\n}\n\nfunction splitList(value) {\n  const parts = Array.isArray(value) ? value : String(value || '').split(',');\n  return parts\n    .map(function (s) { return String(s).trim(); })\n    .filter(function (s) { return s.length > 0; });\n}\n\nfunction norm(value) {\n  return String(value || '')\n    .toLowerCase()\n    .replace(/[^a-z0-9+#./ -]+/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction phraseIn(haystack, phrase) {\n  const p = norm(phrase);\n  if (!p) return false;\n\n  if (p === 'make.com' || p === 'make') {\n    return /\\bmake\\.com\\b|\\bmake automation\\b|\\bintegromat\\b/.test(haystack);\n  }\n\n  const escaped = p.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  if (p.length <= 4) {\n    return new RegExp('(^|[^a-z0-9])' + escaped + '([^a-z0-9]|$)', 'i').test(haystack);\n  }\n  return haystack.indexOf(p) >= 0;\n}\n\nfunction parseYears(value) {\n  const match = String(value || '').match(/([0-9]+(?:\\.[0-9]+)?)/);\n  return match ? Number(match[1]) : 0;\n}\n\nfunction parseEnglish(value) {\n  const match = String(value || '').match(/([0-9]+(?:\\.[0-9]+)?)\\s*\\/\\s*([0-9]+)/);\n  if (match && Number(match[2]) > 0) return clamp((Number(match[1]) / Number(match[2])) * 100);\n  const number = Number(String(value || '').replace(/[^0-9.]/g, ''));\n  if (!isFinite(number) || number <= 0) return 60;\n  return clamp(number <= 10 ? number * 10 : number);\n}\n\nfunction toNumber(value, fallback) {\n  if (value === null || value === undefined || value === '') return fallback;\n  const num = Number(value);\n  return isFinite(num) ? num : fallback;\n}\n\n// Employer timezones we can reason about without any external service.\n// Offsets are standard-time hours from UTC; daylight saving shifts the overlap\n// by one hour, which does not change the fit band.\nconst TIMEZONE_ZONES = [\n  { name: 'Australia Eastern (AEST/AEDT)', offset: 10, pattern: /\\b(aest|aedt|australian eastern|sydney|melbourne|canberra|brisbane)\\b/i },\n  { name: 'New Zealand (NZST/NZDT)', offset: 12, pattern: /\\b(nzst|nzdt|new zealand|auckland|wellington)\\b/i },\n  { name: 'Japan/Korea (JST/KST)', offset: 9, pattern: /\\b(jst|kst|japan standard|tokyo|seoul)\\b/i },\n  { name: 'Singapore/Hong Kong (SGT/HKT)', offset: 8, pattern: /\\b(sgt|hkt|singapore|hong kong|kuala lumpur|malaysia)\\b/i },\n  { name: 'Philippines (PHT)', offset: 8, pattern: /\\b(pht|philippine time|manila time)\\b/i },\n  { name: 'India (IST)', offset: 5.5, pattern: /\\b(ist|india standard|bangalore|bengaluru|mumbai|delhi)\\b/i },\n  { name: 'UK (GMT/BST)', offset: 0, pattern: /\\b(gmt|bst|uk time|london time|british (?:summer )?time)\\b/i },\n  { name: 'Central Europe (CET/CEST)', offset: 1, pattern: /\\b(cet|cest|central european|berlin|paris|amsterdam|madrid|rome|warsaw)\\b/i },\n  { name: 'Eastern Europe (EET/EEST)', offset: 2, pattern: /\\b(eet|eest|athens|helsinki|bucharest|kyiv)\\b/i },\n  { name: 'US Eastern (EST/EDT)', offset: -5, pattern: /\\b(est|edt|eastern (?:time|standard time|daylight time)|new york|boston|atlanta|miami)\\b/i },\n  { name: 'US Central (CST/CDT)', offset: -6, pattern: /\\b(cst|cdt|central (?:time|standard time|daylight time)|chicago|dallas|austin|houston)\\b/i },\n  { name: 'US Mountain (MST/MDT)', offset: -7, pattern: /\\b(mst|mdt|mountain (?:time|standard time|daylight time)|denver|phoenix|salt lake)\\b/i },\n  { name: 'US Pacific (PST/PDT)', offset: -8, pattern: /\\b(pst|pdt|pacific (?:time|standard time|daylight time)|los angeles|san francisco|seattle|san diego)\\b/i }\n];\n\nconst FLEXIBLE_SCHEDULE = /\\b(flexible|flexi(?:ble)? hours|async(?:hronous)?|any ?time ?zone|anywhere|work from anywhere|own hours|choose your (?:own )?hours|set your own hours|you set your own hours|you choose when you work|no overlap|distributed team|work whenever)\\b/i;\n\nconst candidateUtcOffset = toNumber(config.candidate_utc_offset, 8);\nconst candidateStartHour = toNumber(config.candidate_work_start_hour, 8);\nconst candidateEndHour = toNumber(config.candidate_work_end_hour, 18);\nconst minimumOverlapHours = toNumber(config.minimum_overlap_hours, 3);\nconst acceptNightShift = config.accept_night_shift === true || config.accept_night_shift === 'true';\n\n// Employer business hours are assumed to be 09:00-17:00 local. Count how many\n// of the candidate's available hours land inside that window after converting\n// the employer clock into the candidate's clock.\nfunction overlapHoursWithZone(zoneOffset) {\n  const startMinute = Math.min(candidateStartHour, candidateEndHour) * 60;\n  const endMinute = Math.max(candidateStartHour, candidateEndHour) * 60;\n  let overlap = 0;\n  for (let minute = startMinute; minute < endMinute; minute += 30) {\n    const employerMinute = (((minute - candidateUtcOffset * 60 + zoneOffset * 60) % 1440) + 1440) % 1440;\n    const employerHour = employerMinute / 60;\n    if (employerHour >= 9 && employerHour < 17) overlap += 0.5;\n  }\n  return Math.round(overlap * 10) / 10;\n}\n\nfunction parseOverlapRequirement(text) {\n  const source = String(text || '');\n  const patterns = [\n    /(\\d+(?:\\.\\d+)?)\\s*(?:\\+)?\\s*hours?\\s*(?:of\\s*)?(?:daily\\s*)?overlap/i,\n    /overlap\\s*(?:of\\s*)?(?:at least\\s*)?(\\d+(?:\\.\\d+)?)\\s*(?:\\+)?\\s*hours?/i,\n    /at least\\s*(\\d+(?:\\.\\d+)?)\\s*hours?\\s*(?:of\\s*)?(?:daily\\s*)?overlap/i\n  ];\n  for (const pattern of patterns) {\n    const match = source.match(pattern);\n    if (match) {\n      const value = Number(match[1]);\n      if (isFinite(value) && value >= 0 && value <= 12) return value;\n    }\n  }\n  return 0;\n}\n\nfunction assessTimezone(job) {\n  const scheduleText = String(job.schedule_text || '').trim();\n  const descriptionHead = String(job.description || '').slice(0, 4000);\n  const searchText = scheduleText || descriptionHead;\n\n  let zone = TIMEZONE_ZONES.find(function (candidate) { return candidate.pattern.test(searchText); });\n  if (!zone && scheduleText) {\n    zone = TIMEZONE_ZONES.find(function (candidate) { return candidate.pattern.test(descriptionHead); });\n  }\n\n  if (!zone) {\n    if (FLEXIBLE_SCHEDULE.test(searchText) || FLEXIBLE_SCHEDULE.test(descriptionHead)) {\n      return {\n        fit: 'Flexible/async',\n        overlap: null,\n        note: 'Flexible or async schedule stated; no fixed overlap requirement found',\n        penalty: 0\n      };\n    }\n    return { fit: 'Not stated', overlap: null, note: '', penalty: 0 };\n  }\n\n  const overlap = overlapHoursWithZone(zone.offset);\n  const requiredOverlap = parseOverlapRequirement(scheduleText) || parseOverlapRequirement(descriptionHead);\n  const required = Math.max(minimumOverlapHours, requiredOverlap);\n\n  if (acceptNightShift && overlap < required) {\n    return {\n      fit: 'Night shift accepted',\n      overlap: overlap,\n      note: zone.name + ': works overnight for the candidate (night shift accepted in profile)',\n      penalty: 5\n    };\n  }\n  if (overlap >= required) {\n    return {\n      fit: 'Good overlap',\n      overlap: overlap,\n      note: zone.name + ': about ' + overlap + 'h overlap with Manila dayshift (needs ' + required + 'h)',\n      penalty: 0\n    };\n  }\n  if (overlap >= 2) {\n    return {\n      fit: 'Limited overlap',\n      overlap: overlap,\n      note: zone.name + ': only about ' + overlap + 'h overlap with Manila dayshift (needs ' + required + 'h)',\n      penalty: 8\n    };\n  }\n  return {\n    fit: 'Poor overlap',\n    overlap: overlap,\n    note: zone.name + ': about ' + overlap + 'h overlap; effectively a night shift for Manila (needs ' + required + 'h)',\n    penalty: 15\n  };\n}\n\nfunction compact(object) {\n  const result = {};\n  for (const key of Object.keys(object)) {\n    const value = object[key];\n    if (value === '' || value === null || value === undefined) continue;\n    result[key] = value;\n  }\n  return result;\n}\n\nconst uniqueCore = Array.from(new Set(\n  splitList(config.candidate_skills)\n    .concat(splitList(config.candidate_tools))\n    .map(function (s) { return s.trim(); })\n    .filter(function (s) { return s.length > 0; })\n));\n\nconst projectTerms = splitList(config.candidate_projects);\nconst targetTitles = splitList(config.target_job_titles).concat(splitList(config.job_search_keywords));\n\nconst skillSynonyms = {\n  'apis': ['api', 'rest api', 'webhooks'],\n  'llm integration': ['llm', 'large language model'],\n  'ai agent orchestration': ['ai agent', 'agentic', 'multi agent', 'agents'],\n  'workflow automation': ['workflow automation', 'workflow', 'automation'],\n  'web scraping': ['web scraping', 'scraping', 'scraper'],\n  'structured output parsing': ['structured output', 'json parsing'],\n  'vector databases': ['vector database', 'pinecone', 'embeddings'],\n  'javascript': ['javascript', 'node.js', 'nodejs'],\n  'n8n': ['n8n'],\n  'claude': ['claude', 'anthropic'],\n  'gohighlevel': ['gohighlevel', 'highlevel'],\n  'elevenlabs': ['elevenlabs', 'eleven labs']\n};\n\nconst gapDictionary = [\n  'Python', 'TypeScript', 'JavaScript', 'Node.js', 'React', 'Vue', 'Angular', 'PHP', 'WordPress',\n  'SQL', 'PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'AWS', 'Azure', 'Google Cloud', 'Docker', 'Kubernetes',\n  'REST API', 'GraphQL', 'Webhooks', 'n8n', 'Make.com', 'Zapier', 'GoHighLevel', 'HubSpot', 'Salesforce',\n  'Airtable', 'Notion', 'Slack', 'Google Apps Script', 'Shopify', 'Excel', 'Power BI', 'Tableau',\n  'OpenAI', 'Anthropic', 'Claude', 'LangChain', 'Retell', 'Twilio', 'Vapi', 'Synthflow', 'ElevenLabs',\n  'Supabase', 'Pinecone', 'Git', 'Linux', 'HTML', 'CSS', 'SEO', 'Google Ads', 'Amazon Seller Central'\n];\n\nconst candidateCapabilities = norm([\n  config.candidate_skills,\n  config.candidate_tools,\n  config.candidate_projects,\n  config.candidate_current_role,\n  config.candidate_additional_information\n].join(' '));\n\nfunction candidateHas(term) {\n  const t = norm(term);\n  if (t === 'make.com') return candidateCapabilities.indexOf('make') >= 0;\n  if (t === 'rest api') return /(^|\\s)(api|apis)(\\s|$)/.test(candidateCapabilities);\n  if (t === 'node.js') return candidateCapabilities.indexOf('node') >= 0 || candidateCapabilities.indexOf('javascript') >= 0;\n  if (t === 'anthropic') return candidateCapabilities.indexOf('anthropic') >= 0 || candidateCapabilities.indexOf('claude') >= 0;\n  return candidateCapabilities.indexOf(t) >= 0;\n}\n\nconst output = [];\n\nfor (const item of jobs) {\n  const job = item.json || {};\n  const jobText = norm([\n    job.job_title,\n    job.description,\n    job.requirements,\n    job.responsibilities,\n    job.location,\n    job.employment_type,\n    job.salary\n  ].join(' '));\n  const titleText = norm(job.job_title);\n  const reqText = norm(job.requirements);\n  const respText = norm(job.responsibilities || job.description);\n\n  const matchedCore = uniqueCore.filter(function (skill) {\n    const key = skill.toLowerCase();\n    const candidates = [skill].concat(skillSynonyms[key] || []);\n    return candidates.some(function (candidate) { return phraseIn(jobText, candidate); });\n  });\n\n  const titleHit = targetTitles.some(function (title) { return phraseIn(titleText, title); });\n\n  let technical = Math.min(100, matchedCore.length * 10 + (titleHit ? 25 : 0));\n  if (matchedCore.length === 0) technical = titleHit ? 40 : 20;\n  technical = clamp(technical);\n\n  const candidateYears = parseYears(config.candidate_experience);\n  const yearContext = String(job.requirements || job.description || '');\n  const yearMatches = yearContext.match(/([0-9]+)\\s*(?:[-–]\\s*([0-9]+))?\\s*(?:\\+|\\s*plus)?\\s*(?:years?|yrs?)/gi) || [];\n  let requiredYears = 0;\n  for (const match of yearMatches) {\n    const nums = match.match(/[0-9]+/g) || [];\n    for (const num of nums) {\n      const value = Number(num);\n      if (value > 0 && (requiredYears === 0 || value < requiredYears)) requiredYears = value;\n    }\n  }\n\n  let experience = 70;\n  if (requiredYears > 0) {\n    if (candidateYears >= requiredYears) experience = 100;\n    else if (candidateYears + 1 >= requiredYears) experience = 80;\n    else if (candidateYears + 2 >= requiredYears) experience = 65;\n    else experience = 40;\n  }\n  if (titleHit) experience = Math.min(100, experience + 10);\n  if (/\\b(senior|lead|principal|head of|manager)\\b/i.test(String(job.job_title || '')) && candidateYears < 5) experience -= 15;\n  if (/\\b(junior|entry level|intern|no experience)\\b/i.test(jobText)) experience = Math.min(100, experience + 15);\n  experience = clamp(experience);\n\n  const hasPortfolio = /^https?:\\/\\//i.test(String(config.candidate_portfolio_url || ''));\n  let portfolio = hasPortfolio ? 60 : 20;\n  const matchedProjects = projectTerms.filter(function (project) { return phraseIn(jobText, project); });\n  portfolio += Math.min(30, matchedProjects.length * 10);\n  if (/\\b(portfolio|github|demo|case study|examples? of (your )?work|show us)\\b/i.test(jobText)) portfolio += 10;\n  if (/\\b(no portfolio|no need.*portfolio)\\b/i.test(jobText)) portfolio -= 10;\n  portfolio = clamp(portfolio);\n\n  const capabilityTerms = Array.from(new Set(uniqueCore.concat(projectTerms)));\n  const matchedResponsibilities = capabilityTerms.filter(function (term) { return phraseIn(respText, term); });\n  let responsibilitiesScore = 50 + Math.min(50, matchedResponsibilities.length * 10);\n  if (!job.responsibilities) responsibilitiesScore = Math.min(responsibilitiesScore, 65);\n  responsibilitiesScore = clamp(responsibilitiesScore);\n\n  let compatibility = 80;\n  const employment = norm(job.employment_type);\n  const preferredEmployment = splitList(config.preferred_employment_types);\n  if (employment) {\n    const employmentMatch = preferredEmployment.some(function (preferred) {\n      const p = norm(preferred);\n      return employment.indexOf(p) >= 0 || p.indexOf(employment) >= 0;\n    });\n    compatibility += employmentMatch ? 10 : -25;\n  } else {\n    compatibility -= 5;\n  }\n\n  const locationText = norm([job.location, job.description].join(' '));\n  const remoteOnly = config.remote_only === true || config.remote_only === 'true';\n  if (remoteOnly) {\n    if (/\\b(remote|anywhere|worldwide|work from home|wfh)\\b/i.test(locationText)) compatibility += 10;\n    else if (/\\b(on.?site|in office|hybrid)\\b/i.test(locationText)) compatibility -= 35;\n    else compatibility -= 10;\n  }\n\n  const preferredLocations = splitList(config.preferred_locations);\n  if (job.location && preferredLocations.some(function (preferred) { return norm(job.location).indexOf(norm(preferred)) >= 0; })) {\n    compatibility += 5;\n  }\n\n  const minSalary = Number(config.minimum_salary) || 0;\n  if (minSalary > 0) {\n    const salaryMatch = String(job.salary || '').match(/(?:USD|\\$)\\s?([0-9][0-9,.]*)/i);\n    if (salaryMatch) {\n      const amount = Number(salaryMatch[1].replace(/,/g, ''));\n      if (isFinite(amount) && amount < minSalary) compatibility -= 30;\n      else compatibility += 5;\n    }\n  }\n\n  if (/\\b(immediate|asap|start immediately)\\b/i.test(jobText)) compatibility += 5;\n\n  const timezone = assessTimezone(job);\n  compatibility -= timezone.penalty;\n  compatibility = clamp(compatibility);\n\n  const englishScore = parseEnglish(config.candidate_english_level);\n  let communication = englishScore;\n  if (/\\b(excellent|fluent|native|advanced)\\s+(written\\s+and\\s+spoken\\s+)?english\\b/i.test(jobText)) communication -= 5;\n  if (/\\b(client.?facing|customer.?facing|communicate with (clients|customers)|written and spoken english|clear communication)\\b/i.test(jobText)) communication += 5;\n  if (englishScore >= 80) communication += 5;\n  communication = clamp(communication);\n\n  const weights = [\n    ['technical_skills', technical, 0.30],\n    ['relevant_experience', experience, 0.25],\n    ['portfolio_relevance', portfolio, 0.15],\n    ['responsibilities', responsibilitiesScore, 0.15],\n    ['employment_compatibility', compatibility, 0.10],\n    ['communication', communication, 0.05]\n  ];\n\n  let weighted = 0;\n  for (const entry of weights) weighted += entry[1] * entry[2];\n  const finalScore = Math.round(weighted);\n\n  let classification = 'Poor Match';\n  let recommendation = 'NOT RECOMMENDED';\n  if (finalScore >= 90) {\n    classification = 'Excellent Match';\n    recommendation = 'HIGH PRIORITY';\n  } else if (finalScore >= 80) {\n    classification = 'Strong Match';\n    recommendation = 'APPLY';\n  } else if (finalScore >= 70) {\n    classification = 'Good Match';\n    recommendation = 'CONDITIONAL';\n  } else if (finalScore >= 60) {\n    classification = 'Moderate Match';\n    recommendation = 'LOW PRIORITY';\n  } else if (finalScore >= 40) {\n    classification = 'Weak Match';\n    recommendation = 'NOT RECOMMENDED';\n  }\n\n  const jobSkills = gapDictionary.filter(function (term) { return phraseIn(jobText, term); });\n  const missingSkills = jobSkills.filter(function (term) { return !candidateHas(term); });\n  const skillGaps = [];\n\n  for (const skill of missingSkills) {\n    const prefix = phraseIn(reqText, skill) ? 'Critical: ' : 'Moderate: ';\n    skillGaps.push(prefix + skill + ' not listed in candidate profile');\n  }\n\n  if (requiredYears > candidateYears) {\n    skillGaps.unshift('Critical: ' + requiredYears + '+ years required; candidate profile states ' + (candidateYears || 'no') + ' years');\n  }\n\n  if (/\\b(bachelor|degree|bs\\/ba|b\\.s\\.|ba\\/bs)\\b/i.test(jobText) && !/\\b(bachelor|degree|bs\\/ba|b\\.s\\.|ba\\/bs)\\b/i.test(candidateCapabilities)) {\n    skillGaps.push('Moderate: Degree requirement mentioned; education is not listed in the candidate profile');\n  }\n\n  if (/\\bgerman\\b/i.test(jobText) && !/\\bgerman\\b/i.test(candidateCapabilities)) {\n    skillGaps.push('Moderate: German language mentioned; not listed in candidate profile');\n  }\n\n  if (skillGaps.length === 0) skillGaps.push('None identified from the listing');\n\n  const riskText = norm([job.description, job.requirements, job.responsibilities].join(' '));\n  const riskNotes = [];\n  let riskLevel = 'LOW';\n\n  const highRiskPatterns = [\n    ['Unpaid trial or free work mentioned', /\\b(unpaid (trial|test|probation)|work for free|free trial work)\\b/i],\n    ['Upfront payment or fee requested', /\\b(training fee|registration fee|application fee|pay.*(upfront|fee)|upfront payment|investment required|send.*(money|payment))\\b/i],\n    ['Commission-only or no-salary language', /\\b(commission[- ]only|no salary|unpaid position|revenue share only)\\b/i],\n    ['Requests purchase of equipment or software', /\\b(buy|purchase).{0,30}(software|equipment|laptop|computer)\\b/i]\n  ];\n\n  const mediumRiskPatterns = [\n    ['Salary not stated', job.salary ? null : true],\n    ['Short or vague job description', String(job.description || '').length < 400],\n    ['Urgent hiring language', /\\b(urgent|immediate start|start asap|fill immediately)\\b/i.test(riskText)],\n    ['Fast-paced or wear-many-hats language', /\\b(fast[- ]paced|wear many hats|rockstar|ninja|work hard play hard)\\b/i.test(riskText)],\n    ['Time tracking or screenshot monitoring mentioned', /\\b(time tracker|screenshot|screen monitoring|activity monitoring)\\b/i.test(riskText)],\n    ['Employment type not stated', job.employment_type ? null : true]\n  ];\n\n  for (const entry of highRiskPatterns) {\n    if (entry[1].test(riskText)) {\n      riskNotes.push(entry[0]);\n      riskLevel = 'HIGH';\n    }\n  }\n\n  for (const entry of mediumRiskPatterns) {\n    if (entry[1]) {\n      riskNotes.push(entry[0]);\n      if (riskLevel !== 'HIGH') riskLevel = 'MEDIUM';\n    }\n  }\n\n  if (timezone.fit === 'Limited overlap' || timezone.fit === 'Poor overlap') {\n    riskNotes.push('Schedule: ' + timezone.note);\n    if (riskLevel === 'LOW') riskLevel = 'MEDIUM';\n  }\n\n  if (riskNotes.length === 0) riskNotes.push('No obvious risk signals in the listing');\n\n  const notifyTelegram = telegramEnabled && finalScore >= minScore;\n\n  function escapeHtml(value) {\n    return String(value === undefined || value === null ? '' : value)\n      .split('&').join('&amp;')\n      .split('<').join('&lt;')\n      .split('>').join('&gt;');\n  }\n\n  const telegramLines = [\n    '<b>AI JOB MATCH FOUND</b>',\n    '',\n    'Job Title: ' + escapeHtml(job.job_title),\n    'Company: ' + escapeHtml(job.company || 'Not listed'),\n    'Salary: ' + escapeHtml(job.salary || 'Not listed'),\n    'Score: ' + finalScore + '/100',\n    'Recommendation: ' + escapeHtml(recommendation),\n    'Matched Keyword: ' + escapeHtml(job.matched_keyword || ''),\n    'Job URL: ' + escapeHtml(job.job_url)\n  ];\n\n  const postedLine = [job.posting_date, job.date_updated ? 'updated ' + job.date_updated : '']\n    .filter(function (part) { return Boolean(part); })\n    .join(' | ');\n  if (postedLine) telegramLines.splice(6, 0, 'Posted: ' + escapeHtml(postedLine));\n  if (timezone.fit !== 'Not stated') {\n    telegramLines.push('', '<b>Schedule:</b> ' + escapeHtml(job.schedule_text || 'Not stated'));\n    telegramLines.push('<b>Timezone fit:</b> ' + escapeHtml(timezone.fit + (timezone.overlap === null ? '' : ' (~' + timezone.overlap + 'h overlap)')));\n  }\n\n  if (skillGaps.length) {\n    telegramLines.push('', '<b>Skill Gaps:</b>', escapeHtml(skillGaps.slice(0, 4).join(' | ')));\n  }\n  if (riskNotes.length) {\n    telegramLines.push('', '<b>Risk:</b> ' + escapeHtml(riskLevel), escapeHtml(riskNotes.slice(0, 3).join(' | ')));\n  }\n\n  let telegramText = telegramLines.join('\\n');\n  if (telegramText.length > 3900) telegramText = telegramText.slice(0, 3900);\n\n  const record = {\n    job_id: job.job_id,\n    job_title: job.job_title,\n    company: job.company,\n    source: job.source || 'OnlineJobs.ph',\n    matched_keyword: job.matched_keyword || '',\n    job_url: job.job_url,\n    location: job.location,\n    employment_type: job.employment_type,\n    salary: job.salary,\n    description: job.description,\n    requirements: job.requirements,\n    responsibilities: job.responsibilities,\n    posting_date: job.posting_date,\n    date_updated: job.date_updated,\n    schedule_text: job.schedule_text,\n    schedule_notes: timezone.note,\n    timezone_overlap_hours: timezone.overlap,\n    timezone_fit: timezone.fit,\n    date_discovered: job.date_discovered || new Date().toISOString(),\n    match_score: finalScore,\n    match_classification: classification,\n    recommendation: recommendation,\n    skill_gaps: skillGaps.join(' | '),\n    risk_level: riskLevel,\n    risk_notes: riskNotes.join(' | '),\n    processing_status: 'scored',\n    final_score: finalScore,\n    meets_min_score: finalScore >= minScore,\n    notify_telegram: notifyTelegram,\n    telegram_text: telegramText,\n    category_scores: {\n      technical_skills: technical,\n      relevant_experience: experience,\n      portfolio_relevance: portfolio,\n      responsibilities: responsibilitiesScore,\n      employment_compatibility: compatibility,\n      communication: communication\n    }\n  };\n\n  output.push({ json: compact(record) });\n}\n\nreturn output;\n"
+      },
+      "id": "a422443a-c98d-46b6-b541-d7c9b78e9c71",
+      "name": "Score Job Match",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA",
+          "cachedResultName": "n8n Workflow",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Job Listings"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "job_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "9eae06a1-0773-45e4-8c20-190b49653f80",
+      "name": "Save Job Listing to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "position": [
+        1648,
+        -256
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "StcO8RIN8uUfbKLs",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "saved-job-id-check",
+              "leftValue": "={{ $json.job_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0aea69d6-a864-4df4-9f8b-4de6e9d3c13e",
+      "name": "Job Listing Saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        -256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PMajfp7DYCXRM7YO"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "job_id",
+              "keyValue": "={{ $json.job_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "job_id": "={{ $json.job_id }}",
+            "job_title": "={{ $json.job_title }}",
+            "company": "={{ $json.company }}",
+            "job_url": "={{ $json.job_url }}",
+            "location": "={{ $json.location }}",
+            "posting_date": "={{ $json.posting_date }}",
+            "date_discovered": "={{ $json.date_discovered }}",
+            "final_score": "={{ $json.final_score }}",
+            "recommendation": "={{ $json.recommendation }}",
+            "risk_level": "={{ $json.risk_level }}",
+            "skill_gaps": "={{ $json.skill_gaps }}",
+            "processing_status": "={{ $json.processing_status }}",
+            "approval_status": "={{ $json.notify_telegram ? \"notified\" : \"not_sent\" }}",
+            "application_status": "not_applied"
+          }
+        },
+        "options": {}
+      },
+      "id": "a12eb2aa-2062-477b-8abd-c495fd0416c4",
+      "name": "Persist Job Record",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        2240,
+        -256
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "min-score-check",
+              "leftValue": "={{ $json.notify_telegram }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "64884d89-5c2f-4252-9371-85fdca256a09",
+      "name": "Meets Minimum Score",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1552,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "5818731857",
+        "text": "={{ $json.telegram_text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "83f6ad2c-196e-497c-9d56-d826cd8c5989",
+      "name": "Send Telegram Match Alert",
+      "webhookId": "1f5f8f2a-a99e-4069-b65d-0e6e24949b25",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "position": [
+        1776,
+        80
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "78CuCDPfGBMTasb8",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $json;\n\nfunction compact(object) {\n  const result = {};\n  for (const key of Object.keys(object)) {\n    const value = object[key];\n    if (value === '' || value === null || value === undefined) continue;\n    result[key] = value;\n  }\n  return result;\n}\n\nconst errorText = String(job.error_details || 'Unknown scrape or parse error');\n\nconst record = {\n  job_id: job.job_id,\n  job_title: job.job_title,\n  company: job.company,\n  source: job.source || 'OnlineJobs.ph',\n  matched_keyword: job.matched_keyword,\n  job_url: job.job_url,\n  location: job.location,\n  employment_type: job.employment_type,\n  salary: job.salary,\n  description: job.description,\n  requirements: job.requirements,\n  responsibilities: job.responsibilities,\n  posting_date: job.posting_date,\n  date_discovered: job.date_discovered || new Date().toISOString(),\n  match_score: '',\n  match_classification: '',\n  recommendation: '',\n  skill_gaps: '',\n  risk_level: job.risk_level || 'MEDIUM',\n  risk_notes: job.risk_notes || ('Processing failed: ' + errorText),\n  processing_status: job.processing_status || 'scrape_failed'\n};\n\nreturn [{ json: compact(record) }];\n"
+      },
+      "id": "a7fea6ad-0b53-47e2-b39d-59ae5fe017a5",
+      "name": "Prepare Failed Job Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA",
+          "cachedResultName": "n8n Workflow",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1x6U3-ewpoJGWArCJsQVOJH27qCzVgexDI8ol9sZSKOA/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Job Listings"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "job_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "27113c19-d8af-4c44-8825-81cceb139819",
+      "name": "Save Failed Scrape to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "position": [
+        1648,
+        128
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "StcO8RIN8uUfbKLs",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "4b095f07-2aa6-402c-a6a8-8ffcf5887dcc",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -688,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "5818731857",
+        "text": "=## Workflow Error Alert!\n\nOnlineJobs.ph Job Intelligence (Deterministic)\nhttp://localhost:5678/workflow/kSVkiRiZEj7rtWXt/95a4b6",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "95a4b606-dd5a-4594-8e71-323f181401a8",
+      "name": "Send Telegram Error",
+      "webhookId": "1f5f8f2a-a99e-4069-b65d-0e6e24949b25",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "position": [
+        -464,
+        352
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "78CuCDPfGBMTasb8",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily Discovery Schedule": {
+      "main": [
+        [
+          {
+            "node": "CONFIG - Job Search Filters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CONFIG - Job Search Filters": {
+      "main": [
+        [
+          {
+            "node": "Candidate Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Candidate Profile": {
+      "main": [
+        [
+          {
+            "node": "Generate Search Terms",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Search Terms": {
+      "main": [
+        [
+          {
+            "node": "Fetch Search Results (OnlineJobs)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Search Results (OnlineJobs)": {
+      "main": [
+        [
+          {
+            "node": "Extract Search Results & Build Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Search Results & Build Logs": {
+      "main": [
+        [
+          {
+            "node": "Log Search to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Search to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Ensure Job Deduplication",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure Job Deduplication": {
+      "main": [
+        [
+          {
+            "node": "Any Jobs Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Jobs Found?": {
+      "main": [
+        [
+          {
+            "node": "Skip Already Processed Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No New Jobs This Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Already Processed Jobs": {
+      "main": [
+        [
+          {
+            "node": "Fetch Job Page (OnlineJobs)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Job Page (OnlineJobs)": {
+      "main": [
+        [
+          {
+            "node": "Parse Job Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Job Post": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Job?": {
+      "main": [
+        [
+          {
+            "node": "Score Job Match",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Failed Job Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Job Match": {
+      "main": [
+        [
+          {
+            "node": "Save Job Listing to Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Meets Minimum Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Job Listing to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Job Listing Saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job Listing Saved?": {
+      "main": [
+        [
+          {
+            "node": "Persist Job Record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Meets Minimum Score": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Match Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Prepare Failed Job Record": {
+      "main": [
+        [
+          {
+            "node": "Save Failed Scrape to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "timezone": "Asia/Manila",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "bf71bed2-b512-4faf-8b31-f20d1a63e448",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d361037189a4cc5fcde7a6624452306144dbecc8e88819505bbb6675cf8f5687"
+  },
+  "nodeGroups": [
+    {
+      "id": "ee2a4c72-1912-43e0-b665-2acff09f8dee",
+      "name": "Discover and log OnlineJobs.ph listings",
+      "nodeIds": [
+        "409d0829-098a-4ace-a8c7-c3ec2913132a",
+        "50852c03-651c-477a-a31d-efc7ec687f6c",
+        "7bd0e438-d22a-4055-8e13-e046cd7a8f66",
+        "5a7ec762-9095-4492-890f-0b5b78ae8339",
+        "515e5c4b-5c31-4e8a-b0ac-ea4f56930aea",
+        "f7efa6c7-3611-48b5-8014-b7cfa8e4eef7"
+      ],
+      "description": "Builds every search URL, fetches search pages sequentially with plain HTTP (no third-party reader), writes one Search Log row per keyword immedia"
+    },
+    {
+      "id": "23842eb7-7289-4a5e-ad12-036703daf628",
+      "name": "Alert on strong match",
+      "nodeIds": [
+        "64884d89-5c2f-4252-9371-85fdca256a09",
+        "83f6ad2c-196e-497c-9d56-d826cd8c5989"
+      ],
+      "description": "Sends a Telegram alert only when final_score meets the configured minimum and Telegram notifications are enabled"
+    },
+    {
+      "id": "241a4b9c-ba6f-4c79-89b2-737521a17656",
+      "nodeIds": [
+        "09b6f8b7-bfd5-4cf3-aff8-c54cbcd74ecd",
+        "a7b94ff4-51db-4655-b935-0436e2b05f12",
+        "46c306da-2d15-424d-816a-93e7458a9548"
+      ],
+      "name": "Dedupe and process"
+    }
+  ],
+  "id": "kSVkiRiZEj7rtWXt",
+  "tags": []
+}
